@@ -35,20 +35,139 @@
 #define APP_IR_SEND_BACKEND "gpio_software"
 #endif
 
+namespace
+{
+char g_profile_buffer[APP_PROFILE_FLASH_MAX_JSON + 1U];
+
+void trim_line(char *value)
+{
+    if (NULL == value)
+    {
+        return;
+    }
+
+    size_t len = strlen(value);
+    while ((len > 0U) && (('\n' == value[len - 1U]) || ('\r' == value[len - 1U]) || (' ' == value[len - 1U])))
+    {
+        value[len - 1U] = '\0';
+        len--;
+    }
+}
+
+const char *next_text(const char *current, const char *const *values, size_t count)
+{
+    if ((NULL == current) || (NULL == values) || (0U == count))
+    {
+        return "";
+    }
+
+    for (size_t i = 0U; i < count; i++)
+    {
+        if (0 == strcmp(current, values[i]))
+        {
+            return values[(i + 1U) % count];
+        }
+    }
+
+    return values[0];
+}
+
+int rounded_degrees(float value)
+{
+    return static_cast<int>(value + ((value >= 0.0f) ? 0.5f : -0.5f));
+}
+
+int clamp_degrees(int value)
+{
+    if (value < 16)
+    {
+        return 16;
+    }
+    if (value > 30)
+    {
+        return 30;
+    }
+    return value;
+}
+
+const char *on_off_cn(bool value)
+{
+    return value ? "开" : "关";
+}
+
+const char *mode_cn(const char *mode)
+{
+    if (0 == strcmp(mode, "cool"))
+    {
+        return "制冷";
+    }
+    if (0 == strcmp(mode, "heat"))
+    {
+        return "制热";
+    }
+    if (0 == strcmp(mode, "dry"))
+    {
+        return "除湿";
+    }
+    if (0 == strcmp(mode, "fan"))
+    {
+        return "送风";
+    }
+    if (0 == strcmp(mode, "auto"))
+    {
+        return "自动";
+    }
+    return "关";
+}
+}
+
 RemoteController::RemoteController() :
     transport_(),
     ir_(),
+    ha_(),
+    profile_store_(),
     ui_(),
-    last_wifi_status_version_(0U)
+    active_slot_(0U),
+    last_wifi_status_version_(0U),
+    last_mqtt_status_version_(0U),
+    deferred_local_action_(LocalUiAction::None)
 {
+}
+
+void RemoteController::transport_idle_callback(void *context)
+{
+    if (NULL == context)
+    {
+        return;
+    }
+
+    static_cast<RemoteController *>(context)->service_ui_during_transport_wait();
+}
+
+void RemoteController::service_ui_during_transport_wait()
+{
+    update_local_ui_context();
+    const LocalUiAction action = ui_.poll(ir_, transport_);
+    if ((LocalUiAction::None != action) && (LocalUiAction::None == deferred_local_action_))
+    {
+        deferred_local_action_ = action;
+    }
 }
 
 void RemoteController::begin()
 {
     ir_.begin();
+    profile_store_.begin();
+    active_slot_ = 0U;
+    (void) load_profile_from_slot(active_slot_, false);
+
+    update_local_ui_context();
     ui_.begin();
+    transport_.set_idle_callback(&RemoteController::transport_idle_callback, this);
     transport_.begin();
+    ha_.begin(transport_);
     last_wifi_status_version_ = transport_.wifi_status_version();
+    last_mqtt_status_version_ = transport_.mqtt_status_version();
 }
 
 void RemoteController::poll()
@@ -56,7 +175,15 @@ void RemoteController::poll()
     TransportPacket packet;
     while (transport_.poll(&packet))
     {
-        handle_packet(packet);
+        bool profile_changed = false;
+        if (!ha_.handle_packet(packet, transport_, ir_, &profile_changed))
+        {
+            handle_packet(packet);
+        }
+        else if (profile_changed)
+        {
+            save_profile_to_flash();
+        }
     }
 
     if (ir_.poll())
@@ -64,6 +191,9 @@ void RemoteController::poll()
         char payload[900];
         make_state_json(payload, sizeof(payload), "ir_rx");
         transport_.broadcast(payload);
+        save_profile_to_flash();
+        ha_.publish_profile(transport_, ir_);
+        ha_.publish_state(transport_, ir_);
     }
 
     const uint32_t wifi_status_version = transport_.wifi_status_version();
@@ -73,7 +203,23 @@ void RemoteController::poll()
         broadcast_state("state");
     }
 
-    handle_local_action(ui_.poll(ir_, transport_));
+    const uint32_t mqtt_status_version = transport_.mqtt_status_version();
+    if (mqtt_status_version != last_mqtt_status_version_)
+    {
+        last_mqtt_status_version_ = mqtt_status_version;
+        broadcast_state("state");
+    }
+
+    ha_.poll(transport_, ir_);
+
+    update_local_ui_context();
+    LocalUiAction action = deferred_local_action_;
+    deferred_local_action_ = LocalUiAction::None;
+    if (LocalUiAction::None == action)
+    {
+        action = ui_.poll(ir_, transport_);
+    }
+    handle_local_action(action);
 }
 
 void RemoteController::handle_packet(const TransportPacket &packet)
@@ -93,7 +239,7 @@ void RemoteController::handle_packet(const TransportPacket &packet)
     }
     else if (0 == strcmp(kind, "diag"))
     {
-        char payload[512];
+        char payload[1300];
         make_diag_json(payload, sizeof(payload));
         transport_.send(packet.link, payload);
     }
@@ -101,11 +247,13 @@ void RemoteController::handle_packet(const TransportPacket &packet)
     {
         ir_.start_learning();
         send_ack(packet.link, "learn_started");
+        ha_.publish_state(transport_, ir_);
     }
     else if (0 == strcmp(kind, "learn_stop"))
     {
         ir_.stop_learning();
         send_ack(packet.link, "learn_stopped");
+        ha_.publish_state(transport_, ir_);
     }
     else if (0 == strcmp(kind, "ac_set"))
     {
@@ -119,6 +267,9 @@ void RemoteController::handle_packet(const TransportPacket &packet)
         char payload[900];
         make_state_json(payload, sizeof(payload), "ir_tx");
         transport_.send(packet.link, payload);
+        save_profile_to_flash();
+        ha_.publish_profile(transport_, ir_);
+        ha_.publish_state(transport_, ir_);
     }
     else if (0 == strcmp(kind, "wifi_set"))
     {
@@ -157,16 +308,234 @@ void RemoteController::handle_local_action(LocalUiAction action)
 {
     switch (action)
     {
+        case LocalUiAction::PowerToggle:
+        {
+            if (!require_ac_profile())
+            {
+                break;
+            }
+
+            AirconStatus status;
+            ir_.status(&status);
+            char command[128];
+            char notice[24];
+            const bool next_power = !status.power;
+            if (next_power)
+            {
+                const char *mode = (0 == strcmp(status.mode, "off")) ? "cool" : status.mode;
+                snprintf(command, sizeof(command), "{\"kind\":\"ac_set\",\"power\":true,\"mode\":\"%s\"}", mode);
+            }
+            else
+            {
+                snprintf(command, sizeof(command), "{\"kind\":\"ac_set\",\"power\":false,\"mode\":\"off\"}");
+            }
+            snprintf(notice, sizeof(notice), "电源 %s", on_off_cn(next_power));
+            (void) apply_local_ac_command(command, notice);
+            break;
+        }
+        case LocalUiAction::TempUp:
+        case LocalUiAction::TempDown:
+        {
+            if (!require_ac_profile())
+            {
+                break;
+            }
+
+            AirconStatus status;
+            ir_.status(&status);
+            const int delta = (LocalUiAction::TempUp == action) ? 1 : -1;
+            const int next_temp = clamp_degrees(rounded_degrees(status.degrees) + delta);
+            const char *mode = (0 == strcmp(status.mode, "off")) ? "cool" : status.mode;
+            char command[160];
+            char notice[24];
+            snprintf(command,
+                     sizeof(command),
+                     "{\"kind\":\"ac_set\",\"power\":true,\"mode\":\"%s\",\"degrees\":%d.0}",
+                     mode,
+                     next_temp);
+            snprintf(notice, sizeof(notice), "温度 %dC", next_temp);
+            (void) apply_local_ac_command(command, notice);
+            break;
+        }
+        case LocalUiAction::ModeNext:
+        {
+            if (!require_ac_profile())
+            {
+                break;
+            }
+
+            AirconStatus status;
+            ir_.status(&status);
+            static const char *const modes[] = {"cool", "heat", "dry", "fan", "auto"};
+            const char *next_mode = (0 == strcmp(status.mode, "off")) ?
+                                    modes[0] :
+                                    next_text(status.mode, modes, sizeof(modes) / sizeof(modes[0]));
+            char command[128];
+            char notice[24];
+            snprintf(command, sizeof(command), "{\"kind\":\"ac_set\",\"power\":true,\"mode\":\"%s\"}", next_mode);
+            snprintf(notice, sizeof(notice), "模式 %s", mode_cn(next_mode));
+            (void) apply_local_ac_command(command, notice);
+            break;
+        }
+        case LocalUiAction::FanNext:
+        {
+            if (!require_ac_profile())
+            {
+                break;
+            }
+
+            AirconStatus status;
+            ir_.status(&status);
+            static const char *const fans[] = {"auto", "min", "low", "medium", "high", "max", "mediumHigh"};
+            const char *next_fan = next_text(status.fanspeed, fans, sizeof(fans) / sizeof(fans[0]));
+            char command[128];
+            char notice[24];
+            snprintf(command, sizeof(command), "{\"kind\":\"ac_set\",\"power\":true,\"fanspeed\":\"%s\"}", next_fan);
+            snprintf(notice, sizeof(notice), "风速切换");
+            (void) apply_local_ac_command(command, notice);
+            break;
+        }
+        case LocalUiAction::SwingVNext:
+        {
+            if (!require_ac_profile())
+            {
+                break;
+            }
+
+            AirconStatus status;
+            ir_.status(&status);
+            static const char *const swingv[] = {"off", "auto", "highest", "high", "middle", "low", "lowest"};
+            const char *next_swing = next_text(status.swingv, swingv, sizeof(swingv) / sizeof(swingv[0]));
+            char command[128];
+            char notice[24];
+            snprintf(command, sizeof(command), "{\"kind\":\"ac_set\",\"swingv\":\"%s\"}", next_swing);
+            snprintf(notice, sizeof(notice), "上下摆风");
+            (void) apply_local_ac_command(command, notice);
+            break;
+        }
+        case LocalUiAction::SwingHNext:
+        {
+            if (!require_ac_profile())
+            {
+                break;
+            }
+
+            AirconStatus status;
+            ir_.status(&status);
+            static const char *const swingh[] = {"off", "auto", "leftMax", "left", "middle", "right", "rightMax", "wide"};
+            const char *next_swing = next_text(status.swingh, swingh, sizeof(swingh) / sizeof(swingh[0]));
+            char command[128];
+            char notice[24];
+            snprintf(command, sizeof(command), "{\"kind\":\"ac_set\",\"swingh\":\"%s\"}", next_swing);
+            snprintf(notice, sizeof(notice), "左右摆风");
+            (void) apply_local_ac_command(command, notice);
+            break;
+        }
+        case LocalUiAction::TurboToggle:
+        case LocalUiAction::QuietToggle:
+        case LocalUiAction::EconoToggle:
+        case LocalUiAction::LightToggle:
+        case LocalUiAction::FilterToggle:
+        case LocalUiAction::CleanToggle:
+        case LocalUiAction::BeepToggle:
+        case LocalUiAction::IFeelToggle:
+        {
+            if (!require_ac_profile())
+            {
+                break;
+            }
+
+            AirconStatus status;
+            ir_.status(&status);
+            const char *field = "turbo";
+            const char *name = "强劲";
+            bool next_value = !status.turbo;
+            if (LocalUiAction::QuietToggle == action)
+            {
+                field = "quiet";
+                name = "静音";
+                next_value = !status.quiet;
+            }
+            else if (LocalUiAction::EconoToggle == action)
+            {
+                field = "econo";
+                name = "节能";
+                next_value = !status.econo;
+            }
+            else if (LocalUiAction::LightToggle == action)
+            {
+                field = "light";
+                name = "灯光";
+                next_value = !status.light;
+            }
+            else if (LocalUiAction::FilterToggle == action)
+            {
+                field = "filter";
+                name = "滤网";
+                next_value = !status.filter;
+            }
+            else if (LocalUiAction::CleanToggle == action)
+            {
+                field = "clean";
+                name = "清洁";
+                next_value = !status.clean;
+            }
+            else if (LocalUiAction::BeepToggle == action)
+            {
+                field = "beep";
+                name = "蜂鸣";
+                next_value = !status.beep;
+            }
+            else if (LocalUiAction::IFeelToggle == action)
+            {
+                field = "ifeel";
+                name = "体感";
+                next_value = !status.ifeel;
+            }
+
+            char command[128];
+            char notice[24];
+            snprintf(command, sizeof(command), "{\"kind\":\"ac_set\",\"%s\":%s}", field, next_value ? "true" : "false");
+            snprintf(notice, sizeof(notice), "%s %s", name, on_off_cn(next_value));
+            (void) apply_local_ac_command(command, notice);
+            break;
+        }
         case LocalUiAction::StartLearning:
             ir_.start_learning();
             ui_.notify("LEARN START");
             broadcast_ack("learn_started");
+            ha_.publish_state(transport_, ir_);
             break;
         case LocalUiAction::StopLearning:
             ir_.stop_learning();
             ui_.notify("LEARN STOP");
             broadcast_ack("learn_stopped");
             broadcast_state("state");
+            ha_.publish_state(transport_, ir_);
+            break;
+        case LocalUiAction::SlotNext:
+            if (0U == APP_PROFILE_SLOT_COUNT)
+            {
+                break;
+            }
+            select_profile_slot(static_cast<uint8_t>((active_slot_ + 1U) % APP_PROFILE_SLOT_COUNT));
+            break;
+        case LocalUiAction::SlotPrevious:
+            if (0U == APP_PROFILE_SLOT_COUNT)
+            {
+                break;
+            }
+            select_profile_slot(static_cast<uint8_t>((active_slot_ + APP_PROFILE_SLOT_COUNT - 1U) % APP_PROFILE_SLOT_COUNT));
+            break;
+        case LocalUiAction::ReloadSlot:
+            if (0U == APP_PROFILE_SLOT_COUNT)
+            {
+                break;
+            }
+            (void) load_profile_from_slot(active_slot_, true);
+            broadcast_state("state");
+            ha_.publish_profile(transport_, ir_);
+            ha_.publish_state(transport_, ir_);
             break;
         case LocalUiAction::ResetBle:
             ui_.notify("RESET BLE");
@@ -182,11 +551,43 @@ void RemoteController::handle_local_action(LocalUiAction action)
         case LocalUiAction::BroadcastState:
             ui_.notify("SYNCED");
             broadcast_state("state");
+            ha_.publish_state(transport_, ir_);
             break;
         case LocalUiAction::None:
         default:
             break;
     }
+}
+
+bool RemoteController::apply_local_ac_command(const char *json, const char *notice)
+{
+    char error[48];
+    if (!ir_.apply_state_json(json, error, sizeof(error)))
+    {
+        ui_.notify((error[0] != '\0') ? error : "IR ERROR");
+        broadcast_state("state");
+        ha_.publish_state(transport_, ir_);
+        return false;
+    }
+
+    ui_.notify(notice);
+    broadcast_state("ir_tx");
+    save_profile_to_flash();
+    ha_.publish_profile(transport_, ir_);
+    ha_.publish_state(transport_, ir_);
+    return true;
+}
+
+bool RemoteController::require_ac_profile()
+{
+    AirconStatus status;
+    ir_.status(&status);
+    if (!status.valid)
+    {
+        ui_.notify("LEARN FIRST");
+        return false;
+    }
+    return true;
 }
 
 void RemoteController::make_state_json(char *payload, size_t payload_size, const char *kind)
@@ -199,7 +600,9 @@ void RemoteController::make_state_json(char *payload, size_t payload_size, const
     ir_.state_json(payload, payload_size, kind);
 
     char wifi[96];
+    char mqtt[80];
     transport_.wifi_json(wifi, sizeof(wifi));
+    transport_.mqtt_json(mqtt, sizeof(mqtt));
 
     size_t len = strlen(payload);
     while ((len > 0U) && (('\n' == payload[len - 1U]) || ('\r' == payload[len - 1U])))
@@ -216,8 +619,13 @@ void RemoteController::make_state_json(char *payload, size_t payload_size, const
     payload[len - 1U] = '\0';
     snprintf(payload + len - 1U,
              payload_size - (len - 1U),
-             ",\"wifi\":%s}\n",
-             wifi);
+             ",\"profile_slot\":{\"index\":%u,\"number\":%u,\"count\":%u},"
+             "\"wifi\":%s,\"mqtt\":%s}\n",
+             static_cast<unsigned int>(active_slot_),
+             static_cast<unsigned int>(active_slot_ + 1U),
+             static_cast<unsigned int>(APP_PROFILE_SLOT_COUNT),
+             wifi,
+             mqtt);
 }
 
 void RemoteController::make_diag_json(char *payload, size_t payload_size) const
@@ -228,20 +636,41 @@ void RemoteController::make_diag_json(char *payload, size_t payload_size) const
     }
 
     char wifi[96];
+    char mqtt[80];
+    char ha_topic_escaped[120];
+    char flash_error_escaped[48];
     char at[192];
+    char ui[280];
+    HomeAssistantStatus ha_status;
+    ProfileStoreStatus profile_status;
     transport_.wifi_json(wifi, sizeof(wifi));
+    transport_.mqtt_json(mqtt, sizeof(mqtt));
     transport_.at_diagnostics_json(at, sizeof(at));
+    ui_.diagnostics_json(ui, sizeof(ui));
+    ha_.status(&ha_status);
+    profile_store_.status(&profile_status);
+    app_json_escape(ha_status.base_topic, ha_topic_escaped, sizeof(ha_topic_escaped));
+    app_json_escape(profile_status.last_error, flash_error_escaped, sizeof(flash_error_escaped));
     snprintf(payload,
              payload_size,
              "{\"kind\":\"diag\",\"protocol_version\":1,\"app_mode\":\"remote_controller\","
              "\"transport\":{\"uart_baud\":%u,\"tcp_port\":%u,"
              "\"ble_service_index\":%d,\"ble_write_char_index\":%d,"
              "\"ble_notify_char_index\":%d,"
-             "\"ble_notify_chunk_size\":%u,\"at\":%s},"
+             "\"ble_notify_chunk_size\":%u,\"at\":%s,\"mqtt\":%s},"
              "\"ir\":{\"rx_pin\":\"%s\",\"tx_pin\":\"%s\","
              "\"recv_backend\":\"%s\",\"send_backend\":\"%s\","
              "\"recv_buffer_size\":%u,\"recv_timeout_ms\":%u},"
-             "\"wifi\":%s}\n",
+             "\"ui\":%s,"
+             "\"wifi\":%s,\"home_assistant\":{\"enabled\":%s,"
+             "\"mqtt_configured\":%s,\"discovery_published\":%s,"
+             "\"subscriptions_ready\":%s,\"profile_restored\":%s,"
+             "\"base_topic\":\"%s\"},"
+             "\"profile_store\":{\"enabled\":%s,\"ready\":%s,\"restored\":%s,"
+             "\"active_slot\":%u,\"slot_count\":%u,"
+             "\"last_save_ok\":%s,\"jedec_id\":\"0x%06lx\","
+             "\"load_count\":%lu,\"save_count\":%lu,"
+             "\"last_error\":\"%s\"}}\n",
              static_cast<unsigned int>(APP_TRANSPORT_UART_BAUD),
              static_cast<unsigned int>(APP_TRANSPORT_TCP_PORT),
              transport_.ble_service_index(),
@@ -249,13 +678,99 @@ void RemoteController::make_diag_json(char *payload, size_t payload_size) const
              transport_.ble_notify_char_index(),
              static_cast<unsigned int>(APP_BLE_NOTIFY_CHUNK_SIZE),
              at,
+             mqtt,
              APP_STRINGIFY(APP_IR_RX_PIN),
              APP_STRINGIFY(APP_IR_TX_PIN),
              APP_IR_RECV_BACKEND,
              APP_IR_SEND_BACKEND,
              static_cast<unsigned int>(APP_IR_RECV_BUFFER_SIZE),
              static_cast<unsigned int>(APP_IR_RECV_TIMEOUT_MS),
-             wifi);
+             ui,
+             wifi,
+             ha_status.enabled ? "true" : "false",
+             ha_status.mqtt_configured ? "true" : "false",
+             ha_status.discovery_published ? "true" : "false",
+             ha_status.subscriptions_ready ? "true" : "false",
+             ha_status.profile_restored ? "true" : "false",
+             ha_topic_escaped,
+             profile_status.enabled ? "true" : "false",
+             profile_status.ready ? "true" : "false",
+             profile_status.restored ? "true" : "false",
+             static_cast<unsigned int>(active_slot_ + 1U),
+             static_cast<unsigned int>(APP_PROFILE_SLOT_COUNT),
+             profile_status.last_save_ok ? "true" : "false",
+             static_cast<unsigned long>(profile_status.jedec_id),
+             static_cast<unsigned long>(profile_status.load_count),
+             static_cast<unsigned long>(profile_status.save_count),
+             flash_error_escaped);
+}
+
+bool RemoteController::load_profile_from_slot(uint8_t slot, bool show_notice)
+{
+    if (!profile_store_.load_slot(slot, g_profile_buffer, sizeof(g_profile_buffer)))
+    {
+        ir_.clear_profile();
+        if (show_notice)
+        {
+            ui_.notify("SLOT EMPTY");
+        }
+        return false;
+    }
+
+    char error[48];
+    if (!ir_.restore_state_json(g_profile_buffer, error, sizeof(error)))
+    {
+        ir_.clear_profile();
+        if (show_notice)
+        {
+            ui_.notify("PROFILE BAD");
+        }
+        return false;
+    }
+
+    if (show_notice)
+    {
+        ui_.notify("SLOT LOADED");
+    }
+    return true;
+}
+
+void RemoteController::select_profile_slot(uint8_t slot)
+{
+    if ((0U == APP_PROFILE_SLOT_COUNT) || (slot >= APP_PROFILE_SLOT_COUNT))
+    {
+        return;
+    }
+
+    ir_.stop_learning();
+    active_slot_ = slot;
+    update_local_ui_context();
+    (void) load_profile_from_slot(active_slot_, true);
+    broadcast_state("state");
+    ha_.publish_profile(transport_, ir_);
+    ha_.publish_state(transport_, ir_);
+}
+
+void RemoteController::update_local_ui_context()
+{
+    HomeAssistantStatus ha_status;
+    ha_.status(&ha_status);
+    ui_.set_home_assistant_status(ha_status);
+    ui_.set_profile_slot(active_slot_, APP_PROFILE_SLOT_COUNT);
+}
+
+void RemoteController::save_profile_to_flash()
+{
+    AirconStatus status;
+    ir_.status(&status);
+    if (!status.valid)
+    {
+        return;
+    }
+
+    ir_.profile_json(g_profile_buffer, sizeof(g_profile_buffer));
+    trim_line(g_profile_buffer);
+    (void) profile_store_.save_slot(active_slot_, g_profile_buffer);
 }
 
 void RemoteController::broadcast_state(const char *kind)

@@ -45,6 +45,7 @@
         </peripheral>
         <peripheral name="SCI9.CM33" group="SCI" security="s"/>
         <peripheral name="SPI0.CM33" group="SPI" security="s"/>
+        <peripheral name="QSPI.CM33" security="s"/>
         <peripheral name="ICU.CM33">
             <slot name="IRQ0.CM33" secure="true"/>
             <slot name="IRQ1.CM33" secure="true"/>

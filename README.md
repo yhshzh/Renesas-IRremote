@@ -1,6 +1,6 @@
 # Renesas_IRremote
 
-Firmware for an RA4M2-based IR learning and transmission board. The board uses an onboard ESP-AT module for WiFi TCP and BLE GATT communication, and works with the companion Flutter app `ir_remote_app`.
+Firmware for an RA4M2-based IR learning and transmission board. The board uses an onboard ESP-AT module for WiFi TCP, BLE GATT, and MQTT, and is intended to be managed primarily from Home Assistant.
 
 ## Features
 
@@ -8,7 +8,9 @@ Firmware for an RA4M2-based IR learning and transmission board. The board uses a
 - Transmit air-conditioner IR commands using IRremoteESP8266
 - WiFi AP/TCP control via ESP-AT
 - BLE GATT control via ESP-AT
-- SSD1306 OLED status UI with three-button local control
+- Home Assistant MQTT Discovery integration for climate, learning, and advanced A/C options
+- W25Q64 QSPI local A/C profile restore after reboot, with MQTT retained profile backup
+- SSD1306 OLED status UI with three-button learning, A/C control, network, and sync menus
 - JSON line protocol shared by WiFi and BLE
 - e2studio, VSCode, and command-line CMake build support
 
@@ -32,8 +34,14 @@ The current board has the IR and ESP-AT peripherals onboard. The firmware uses t
 | Key Select | `P400` | GPIO input | Active low |
 | Key Confirm | `P401` | GPIO input | Active low |
 | Key Back | `P402` | GPIO input | Active low |
+| W25Q64 QSPCLK | `P500` | `g_qspi0` / QSPI0 QSPCLK | Profile flash |
+| W25Q64 QSSL | `P501` | `g_qspi0` / QSPI0 QSSL | Active low |
+| W25Q64 QIO0 | `P502` | `g_qspi0` / QSPI0 QIO0 | Data 0 |
+| W25Q64 QIO1 | `P503` | `g_qspi0` / QSPI0 QIO1 | Data 1 |
+| W25Q64 QIO2 | `P504` | `g_qspi0` / QSPI0 QIO2 | Data 2 |
+| W25Q64 QIO3 | `P505` | `g_qspi0` / QSPI0 QIO3 | Data 3 |
 
-Default network names:
+Default local network names:
 
 - WiFi AP: `RA4M2_IR`, password `12345678`
 - TCP server: `192.168.4.1:8765`
@@ -105,6 +113,29 @@ cmake --build build/App
 Board-level pins and default app parameters are kept in `src/app/app_board_config.h`.
 FSP peripheral setup is stored in `configuration.xml` and generated into `ra_gen/`.
 
+Per-board WiFi, MQTT, and Home Assistant identity should be placed in an
+untracked `src/app/app_user_config.h`. Start from
+`src/app/app_user_config.example.h`; keep `APP_MQTT_CLIENT_ID`,
+`APP_MQTT_BASE_TOPIC`, and `APP_HA_AC1_OBJECT_ID` unique for each physical
+board.
+
+Example values for a local deployment:
+
+```c
+#define APP_WIFI_STA_SSID "ZHENG"
+#define APP_WIFI_STA_PASSWORD "00000000"
+#define APP_MQTT_HOST "mod.xjtumc.com"
+#define APP_MQTT_PORT 11883
+#define APP_MQTT_USERNAME "ra4m2"
+#define APP_MQTT_PASSWORD "ra4m2"
+#define APP_MQTT_CLIENT_ID "ra4m2_ir_bedroom"
+#define APP_MQTT_BASE_TOPIC "ra4m2_ir/bedroom"
+#define APP_HA_DEVICE_NAME "Bedroom IR Bridge"
+#define APP_HA_AC1_NAME "Bedroom AC"
+#define APP_HA_AC1_OBJECT_ID "ra4m2_ir_bedroom_ac1"
+#define APP_HA_AUTO_CONNECT_WIFI 1
+```
+
 The main build switches are:
 
 ```text
@@ -132,11 +163,39 @@ arm-none-eabi-gdb build/App/Renesas_IRremote.elf
 
 ## App Protocol
 
-WiFi and BLE use newline-delimited JSON. See [APP_PROTOCOL.md](APP_PROTOCOL.md) for command and response details.
+WiFi and BLE use newline-delimited JSON. Home Assistant uses MQTT discovery and
+topics under `APP_MQTT_BASE_TOPIC`. See [APP_PROTOCOL.md](APP_PROTOCOL.md) for
+command, response, and MQTT topic details.
+
+## Local OLED UI
+
+The local UI is implemented with `third_party/oled-ui-astra`. The main page is
+a horizontal tile menu with five pages: A/C, Learn, Slots, Network, and More.
+The tile titles update with the current temperature, learning state, active
+slot, and network state.
+
+The three buttons are:
+
+- Select: move to the previous item.
+- Confirm: run the selected command or enter the selected page. Hold it to return to the parent page.
+- Back: move to the next item.
+
+The A/C page shows the active slot, learned state, power, temperature, mode,
+fan, swing, and sync actions. Learn and Slots expose multiple W25Q64 profile
+slots, learning start/stop, slot switching, and slot reload. Network shows
+WiFi, MQTT, Home Assistant, and BLE status plus sync/reset actions. More covers
+`turbo`, `quiet`, `econo`, `light`, `filter`, `clean`, `beep`, and `ifeel`.
+Successful local A/C changes send IR, save the W25Q64 profile, and publish the
+same state/profile updates used by Home Assistant.
+The `diag` response includes local UI readiness, OLED SPI error counters, and
+button event counters for board bring-up.
+The Chinese OLED font is generated from `src/app/astra_ui_font.map`; update the
+map before adding new Chinese UI text.
 
 ## Companion App
 
-Use the Flutter project `ir_remote_app` to connect over BLE or WiFi, run diagnostics, learn IR frames, and transmit air-conditioner commands.
+The Flutter project `ir_remote_app` can still be used for commissioning and
+debugging over BLE or WiFi, but Home Assistant is now the primary control UI.
 
 ## License
 

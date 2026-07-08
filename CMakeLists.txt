@@ -178,7 +178,24 @@ set(IRREMOTEESP8266_RA_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/src/ir_ra4m2/IRrecv_RA4M2.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/ir_ra4m2/ir_ra4m2_gpt_carrier.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/ir_ra4m2/Arduino.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/ir_ra4m2/fault_debug.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/ir_ra4m2/newlib_stubs.c
+)
+
+set(ASTRA_UI_DIR "${CMAKE_CURRENT_LIST_DIR}/third_party/oled-ui-astra/Core/Src")
+set(ASTRA_U8G2_DIR "${ASTRA_UI_DIR}/hal/hal_dreamCore/components/oled/graph_lib/u8g2")
+set(ASTRA_UI_CPP_SOURCES
+    ${ASTRA_UI_DIR}/hal/hal.cpp
+    ${ASTRA_UI_DIR}/astra/ui/item/menu/menu.cpp
+    ${ASTRA_UI_DIR}/astra/ui/item/selector/selector.cpp
+    ${ASTRA_UI_DIR}/astra/ui/item/camera/camera.cpp
+)
+file(GLOB ASTRA_U8G2_SOURCES CONFIGURE_DEPENDS
+    "${ASTRA_U8G2_DIR}/*.c"
+)
+set(ASTRA_UI_SOURCES
+    ${ASTRA_UI_CPP_SOURCES}
+    ${ASTRA_U8G2_SOURCES}
 )
 
 set_source_files_properties(
@@ -206,7 +223,22 @@ set_source_files_properties(
     PROPERTIES COMPILE_OPTIONS "-Wno-aggregate-return"
 )
 
-target_sources(${PROJECT_NAME}.elf PRIVATE ${IRREMOTEESP8266_RA_SOURCES})
+set_source_files_properties(
+    ${CMAKE_CURRENT_LIST_DIR}/src/app/local_ui.cpp
+    PROPERTIES COMPILE_OPTIONS "-Wno-aggregate-return"
+)
+
+set_source_files_properties(
+    ${ASTRA_UI_CPP_SOURCES}
+    PROPERTIES COMPILE_OPTIONS "-Wno-conversion;-Wno-shadow;-Wno-unused-parameter;-Wno-unused-function;-Wno-unused-variable;-Wno-missing-field-initializers;-Wno-float-equal;-Wno-format-overflow;-Wno-aggregate-return;-Wno-missing-declarations;-Wno-logical-op;-Wno-type-limits;-Wno-delete-non-virtual-dtor;-Wno-return-type;-Wno-parentheses"
+)
+
+set_source_files_properties(
+    ${ASTRA_U8G2_SOURCES}
+    PROPERTIES COMPILE_OPTIONS "-Wno-conversion;-Wno-shadow;-Wno-unused-parameter;-Wno-unused-function;-Wno-unused-variable;-Wno-missing-field-initializers;-Wno-float-equal;-Wno-format-overflow;-Wno-aggregate-return;-Wno-missing-declarations;-Wno-logical-op;-Wno-type-limits;-Wno-return-type;-Wno-parentheses"
+)
+
+target_sources(${PROJECT_NAME}.elf PRIVATE ${IRREMOTEESP8266_RA_SOURCES} ${ASTRA_UI_SOURCES})
 
 target_include_directories(${PROJECT_NAME}.elf
     PRIVATE
@@ -214,9 +246,18 @@ target_include_directories(${PROJECT_NAME}.elf
     ${IRREMOTEESP8266_DIR}/src
 )
 
+target_include_directories(${PROJECT_NAME}.elf
+    SYSTEM PRIVATE
+    ${ASTRA_UI_DIR}
+    ${ASTRA_UI_DIR}/astra
+    ${ASTRA_UI_DIR}/hal
+    ${ASTRA_U8G2_DIR}
+)
+
 target_compile_definitions(${PROJECT_NAME}.elf
     PRIVATE
     ARDUINO=100
+    ASTRA_UI_RA4M2
     STRCASECMP=irremote_ra_strcasecmp
     _IR_ENABLE_DEFAULT_=false
     SEND_RAW=true

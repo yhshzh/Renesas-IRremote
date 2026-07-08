@@ -11,6 +11,7 @@ namespace
 {
 const char *kDeviceName = "RA4M2_IR";
 const char *kSoftApPassword = "12345678";
+constexpr uint32_t kIdleCallbackIntervalMs = 8U;
 
 void copy_text(char *out, size_t out_size, const char *value)
 {
@@ -89,13 +90,25 @@ EspAtTransport::EspAtTransport() :
     ble_notify_char_index_(APP_BLE_GATT_NOTIFY_CHAR_INDEX),
     ap_ip_(),
     station_ip_(),
+    mqtt_connected_(false),
+    mqtt_status_version_(0U),
     at_error_count_(0U),
     last_at_error_command_(),
     last_at_result_(),
     next_wifi_info_query_ms_(0U),
     wifi_info_query_attempts_(0U),
-    wifi_status_version_(0U)
+    wifi_status_version_(0U),
+    idle_callback_(NULL),
+    idle_context_(NULL),
+    last_idle_callback_ms_(0U)
 {
+}
+
+void EspAtTransport::set_idle_callback(IdleCallback callback, void *context)
+{
+    idle_callback_ = callback;
+    idle_context_ = context;
+    last_idle_callback_ms_ = 0U;
 }
 
 void EspAtTransport::begin()
@@ -237,7 +250,7 @@ void EspAtTransport::configure_wifi(const char *ssid, const char *password)
              password_escaped);
     set_wifi_ip(station_ip_, sizeof(station_ip_), "");
     send_at(command);
-    schedule_wifi_info_query(2000U, 12U);
+    schedule_wifi_info_query(1000U, 12U);
 }
 
 void EspAtTransport::reset_wifi()
@@ -267,6 +280,123 @@ void EspAtTransport::reset_ble()
     last_ble_conn_ = -1;
 }
 
+bool EspAtTransport::configure_mqtt(const char *client_id,
+                                    const char *username,
+                                    const char *password,
+                                    const char *host,
+                                    uint16_t port,
+                                    const char *lwt_topic,
+                                    const char *lwt_payload)
+{
+    if ((NULL == host) || ('\0' == host[0]) ||
+        (NULL == client_id) || ('\0' == client_id[0]))
+    {
+        return false;
+    }
+
+    char client_escaped[96];
+    char username_escaped[96];
+    char password_escaped[96];
+    char host_escaped[128];
+    char lwt_topic_escaped[160];
+    char lwt_payload_escaped[48];
+    char command[360];
+
+    app_json_escape(client_id, client_escaped, sizeof(client_escaped));
+    app_json_escape(username, username_escaped, sizeof(username_escaped));
+    app_json_escape(password, password_escaped, sizeof(password_escaped));
+    app_json_escape(host, host_escaped, sizeof(host_escaped));
+    app_json_escape(lwt_topic, lwt_topic_escaped, sizeof(lwt_topic_escaped));
+    app_json_escape(lwt_payload, lwt_payload_escaped, sizeof(lwt_payload_escaped));
+
+    send_at_wait("AT+MQTTCLEAN=0", 2000U, false);
+    snprintf(command,
+             sizeof(command),
+             "AT+MQTTUSERCFG=0,1,\"%s\",\"%s\",\"%s\",0,0,\"\"",
+             client_escaped,
+             username_escaped,
+             password_escaped);
+    if (!send_at_wait(command, 2000U))
+    {
+        mqtt_connected_ = false;
+        mqtt_status_version_++;
+        return false;
+    }
+
+    snprintf(command,
+             sizeof(command),
+             "AT+MQTTCONNCFG=0,120,0,\"%s\",\"%s\",0,1",
+             lwt_topic_escaped,
+             lwt_payload_escaped);
+    send_at_wait(command, 2000U, false);
+
+    snprintf(command,
+             sizeof(command),
+             "AT+MQTTCONN=0,\"%s\",%u,1",
+             host_escaped,
+             static_cast<unsigned int>(port));
+    const bool connected = send_at_wait(command, 15000U);
+    if (mqtt_connected_ != connected)
+    {
+        mqtt_connected_ = connected;
+        mqtt_status_version_++;
+    }
+    return connected;
+}
+
+bool EspAtTransport::mqtt_subscribe(const char *topic)
+{
+    if ((NULL == topic) || ('\0' == topic[0]) || !mqtt_connected_)
+    {
+        return false;
+    }
+
+    char topic_escaped[180];
+    char command[240];
+    app_json_escape(topic, topic_escaped, sizeof(topic_escaped));
+    snprintf(command, sizeof(command), "AT+MQTTSUB=0,\"%s\",0", topic_escaped);
+    return send_at_wait(command, 5000U, false);
+}
+
+bool EspAtTransport::mqtt_publish(const char *topic, const char *payload, bool retain)
+{
+    if ((NULL == topic) || ('\0' == topic[0]) || (NULL == payload) || !mqtt_connected_)
+    {
+        return false;
+    }
+
+    char topic_escaped[180];
+    char command[260];
+    app_json_escape(topic, topic_escaped, sizeof(topic_escaped));
+    snprintf(command,
+             sizeof(command),
+             "AT+MQTTPUBRAW=0,\"%s\",%u,0,%d",
+             topic_escaped,
+             static_cast<unsigned int>(strlen(payload)),
+             retain ? 1 : 0);
+
+    uart_.write(command);
+    uart_.write("\r\n");
+    uart_.flush_tx();
+
+    if (!wait_for_prompt(1000U))
+    {
+        copy_text(last_at_result_, sizeof(last_at_result_), "no_prompt");
+        record_at_error(command);
+        return false;
+    }
+
+    uart_.write(reinterpret_cast<const uint8_t *>(payload), strlen(payload));
+    uart_.flush_tx();
+    if (!wait_for_at_result(5000U))
+    {
+        record_at_error(command);
+        return false;
+    }
+
+    return true;
+}
+
 void EspAtTransport::wifi_json(char *out, size_t out_size) const
 {
     if ((NULL == out) || (0U == out_size))
@@ -285,6 +415,20 @@ void EspAtTransport::wifi_json(char *out, size_t out_size) const
              station_ip_escaped);
 }
 
+void EspAtTransport::mqtt_json(char *out, size_t out_size) const
+{
+    if ((NULL == out) || (0U == out_size))
+    {
+        return;
+    }
+
+    snprintf(out,
+             out_size,
+             "{\"connected\":%s,\"status_version\":%lu}",
+             mqtt_connected_ ? "true" : "false",
+             static_cast<unsigned long>(mqtt_status_version_));
+}
+
 void EspAtTransport::status(TransportStatus *out) const
 {
     if (NULL == out)
@@ -295,6 +439,7 @@ void EspAtTransport::status(TransportStatus *out) const
     memset(out, 0, sizeof(*out));
     out->tcp_connected = tcp_link_active_;
     out->ble_connected = (last_ble_conn_ >= 0);
+    out->mqtt_connected = mqtt_connected_;
     copy_text(out->ap_ip, sizeof(out->ap_ip), ap_ip_);
     copy_text(out->station_ip, sizeof(out->station_ip), station_ip_);
     out->at_error_count = at_error_count_;
@@ -324,6 +469,16 @@ uint32_t EspAtTransport::wifi_status_version() const
     return wifi_status_version_;
 }
 
+uint32_t EspAtTransport::mqtt_status_version() const
+{
+    return mqtt_status_version_;
+}
+
+bool EspAtTransport::mqtt_connected() const
+{
+    return mqtt_connected_;
+}
+
 int EspAtTransport::ble_service_index() const
 {
     return ble_service_index_;
@@ -349,23 +504,25 @@ void EspAtTransport::send_at(const char *command)
     uart_.write(command);
     uart_.write("\r\n");
     uart_.flush_tx();
-    R_BSP_SoftwareDelay(30U, BSP_DELAY_UNITS_MILLISECONDS);
+    R_BSP_SoftwareDelay(2U, BSP_DELAY_UNITS_MILLISECONDS);
 }
 
-void EspAtTransport::send_at_wait(const char *command, uint32_t timeout_ms, bool record_error)
+bool EspAtTransport::send_at_wait(const char *command, uint32_t timeout_ms, bool record_error)
 {
     if (NULL == command)
     {
-        return;
+        return false;
     }
 
     uart_.write(command);
     uart_.write("\r\n");
     uart_.flush_tx();
-    if (!wait_for_at_result(timeout_ms) && record_error)
+    const bool ok = wait_for_at_result(timeout_ms);
+    if (!ok && record_error)
     {
         record_at_error(command);
     }
+    return ok;
 }
 
 bool EspAtTransport::wait_for_at_result(uint32_t timeout_ms)
@@ -379,6 +536,7 @@ bool EspAtTransport::wait_for_at_result(uint32_t timeout_ms)
     {
         if (!uart_.read(&value))
         {
+            service_idle();
             continue;
         }
 
@@ -397,8 +555,11 @@ bool EspAtTransport::wait_for_at_result(uint32_t timeout_ms)
             response[response_len] = '\0';
             if ((0 == strcmp(response, "OK")) ||
                 (0 == strcmp(response, "SEND OK")) ||
-                (0 == strcmp(response, "ready")))
+                (0 == strcmp(response, "ready")) ||
+                (0 == strcmp(response, "+MQTTPUB:OK")) ||
+                (0 == strcmp(response, "ALREADY SUBSCRIBE")))
             {
+                process_wifi_line(response);
                 copy_text(last_at_result_, sizeof(last_at_result_), response);
                 return true;
             }
@@ -406,14 +567,19 @@ bool EspAtTransport::wait_for_at_result(uint32_t timeout_ms)
             if ((0 == strcmp(response, "ERROR")) ||
                 (0 == strcmp(response, "FAIL")) ||
                 (0 == strcmp(response, "SEND FAIL")) ||
+                (0 == strncmp(response, "+CWJAP:", 7U)) ||
                 (0 == strncmp(response, "busy", 4U)))
             {
+                process_wifi_line(response);
                 copy_text(last_at_result_, sizeof(last_at_result_), response);
                 return false;
             }
 
+            process_wifi_line(response);
             process_gatts_char_line(response);
+            process_mqtt_line(response);
             response_len = 0U;
+            service_idle();
             continue;
         }
 
@@ -454,6 +620,10 @@ bool EspAtTransport::wait_for_prompt(uint32_t timeout_ms)
                 line_[line_len_] = '\0';
                 line_len_ = 0U;
             }
+        }
+        else
+        {
+            service_idle();
         }
     }
 
@@ -540,6 +710,11 @@ bool EspAtTransport::process_line(const char *line, TransportPacket *packet)
         return parse_ble_write(line, packet);
     }
 
+    if (0 == strncmp(line, "+MQTTSUBRECV:", 13U))
+    {
+        return parse_mqtt_subrecv(line, packet);
+    }
+
     if (0 == strncmp(line, "+BLECONN:", 9U))
     {
         last_ble_conn_ = atoi(line + 9);
@@ -553,6 +728,7 @@ bool EspAtTransport::process_line(const char *line, TransportPacket *packet)
         process_gatts_char_line(line);
         process_tcp_link_event(line);
         process_wifi_line(line);
+        process_mqtt_line(line);
     }
 
     return false;
@@ -582,6 +758,7 @@ bool EspAtTransport::parse_ipd(const char *line, TransportPacket *packet)
 
     packet->link.kind = TransportKind::Tcp;
     packet->link.id = static_cast<int>(link_id);
+    packet->topic[0] = '\0';
     last_tcp_link_ = packet->link.id;
     tcp_link_active_ = true;
     return accumulate_packet(packet->link, after_len + 1, static_cast<int>(declared_len), packet);
@@ -675,7 +852,54 @@ bool EspAtTransport::parse_ble_write(const char *line, TransportPacket *packet)
 
     packet->link.kind = TransportKind::Ble;
     packet->link.id = static_cast<int>(conn);
+    packet->topic[0] = '\0';
     return accumulate_packet(packet->link, payload_comma + 1, static_cast<int>(declared_len), packet);
+}
+
+bool EspAtTransport::parse_mqtt_subrecv(const char *line, TransportPacket *packet)
+{
+    if ((NULL == line) || (NULL == packet))
+    {
+        return false;
+    }
+
+    const char *pos = line + 13;
+    char *after_link = NULL;
+    (void) strtol(pos, &after_link, 10);
+    if ((after_link == pos) || (',' != *after_link))
+    {
+        return false;
+    }
+
+    const char *topic_start = after_link + 1;
+    if ('"' != *topic_start)
+    {
+        return false;
+    }
+    topic_start++;
+    const char *topic_end = strchr(topic_start, '"');
+    if ((NULL == topic_end) || (',' != topic_end[1]))
+    {
+        return false;
+    }
+
+    const size_t topic_len = static_cast<size_t>(topic_end - topic_start);
+    const size_t topic_copy_len = (topic_len < (sizeof(packet->topic) - 1U)) ?
+                                  topic_len : (sizeof(packet->topic) - 1U);
+    memcpy(packet->topic, topic_start, topic_copy_len);
+    packet->topic[topic_copy_len] = '\0';
+
+    char *after_len = NULL;
+    const long declared_len = strtol(topic_end + 2, &after_len, 10);
+    if ((after_len == (topic_end + 2)) || (',' != *after_len) || (declared_len < 0))
+    {
+        return false;
+    }
+
+    packet->link.kind = TransportKind::Mqtt;
+    packet->link.id = 0;
+    copy_payload(packet->payload, sizeof(packet->payload), after_len + 1, static_cast<int>(declared_len));
+    return true;
 }
 
 bool EspAtTransport::parse_payload_continuation(const char *line, TransportPacket *packet)
@@ -694,6 +918,7 @@ bool EspAtTransport::parse_payload_continuation(const char *line, TransportPacke
 
     const size_t line_len = strlen(line);
     packet->link = continuation_link_;
+    packet->topic[0] = '\0';
     copy_payload(packet->payload, sizeof(packet->payload), line, static_cast<int>(line_len));
 
     const size_t consumed_len = line_len + 1U;
@@ -898,6 +1123,33 @@ void EspAtTransport::process_wifi_line(const char *line)
     }
 }
 
+void EspAtTransport::process_mqtt_line(const char *line)
+{
+    if (NULL == line)
+    {
+        return;
+    }
+
+    if ((0 == strncmp(line, "+MQTTCONNECTED:", 15U)) ||
+        (0 == strcmp(line, "MQTT CONNECTED")))
+    {
+        if (!mqtt_connected_)
+        {
+            mqtt_connected_ = true;
+            mqtt_status_version_++;
+        }
+    }
+    else if ((0 == strncmp(line, "+MQTTDISCONNECTED:", 18U)) ||
+             (0 == strcmp(line, "MQTT DISCONNECTED")))
+    {
+        if (mqtt_connected_)
+        {
+            mqtt_connected_ = false;
+            mqtt_status_version_++;
+        }
+    }
+}
+
 void EspAtTransport::record_at_error(const char *command)
 {
     at_error_count_++;
@@ -941,6 +1193,23 @@ void EspAtTransport::service_wifi_info_query()
     send_at("AT+CIFSR");
     wifi_info_query_attempts_--;
     next_wifi_info_query_ms_ = now + 2000U;
+}
+
+void EspAtTransport::service_idle()
+{
+    if (NULL == idle_callback_)
+    {
+        return;
+    }
+
+    const uint32_t now = millis();
+    if ((now - last_idle_callback_ms_) < kIdleCallbackIntervalMs)
+    {
+        return;
+    }
+
+    last_idle_callback_ms_ = now;
+    idle_callback_(idle_context_);
 }
 
 void EspAtTransport::append_rx(uint8_t value)
