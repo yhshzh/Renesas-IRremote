@@ -32,7 +32,9 @@ struct TransportStatus
     bool tcp_connected;
     bool ble_connected;
     bool mqtt_connected;
+    bool wifi_provisioning;
     char ap_ip[24];
+    char station_ssid[64];
     char station_ip[24];
     uint32_t at_error_count;
 };
@@ -52,6 +54,7 @@ public:
     void configure_wifi(const char *ssid, const char *password);
     void reset_wifi();
     void reset_ble();
+    void start_wifi_provisioning();
     bool configure_mqtt(const char *client_id,
                         const char *username,
                         const char *password,
@@ -66,6 +69,11 @@ public:
     void at_diagnostics_json(char *out, size_t out_size) const;
     void status(TransportStatus *out) const;
     uint32_t wifi_status_version() const;
+    uint32_t wifi_credentials_version() const;
+    bool wifi_credentials(char *ssid,
+                          size_t ssid_size,
+                          char *password,
+                          size_t password_size) const;
     uint32_t mqtt_status_version() const;
     bool mqtt_connected() const;
     int ble_service_index() const;
@@ -90,6 +98,9 @@ private:
     void process_wifi_line(const char *line);
     void process_mqtt_line(const char *line);
     void record_at_error(const char *command);
+    bool init_ble_services();
+    void mark_wifi_credentials_ready();
+    void set_station_ssid(const char *ssid);
     void set_wifi_ip(char *target, size_t target_size, const char *value);
     void schedule_wifi_info_query(uint32_t delay_ms, uint8_t attempts);
     void service_wifi_info_query();
@@ -114,8 +125,12 @@ private:
     int ble_write_char_index_;
     int ble_notify_char_index_;
     char ap_ip_[24];
+    char station_ssid_[64];
+    char station_password_[80];
     char station_ip_[24];
     bool mqtt_connected_;
+    bool wifi_provisioning_;
+    uint32_t wifi_credentials_version_;
     uint32_t mqtt_status_version_;
     uint32_t at_error_count_;
     char last_at_error_command_[96];

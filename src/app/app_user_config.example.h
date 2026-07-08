@@ -5,8 +5,9 @@
 // The real app_user_config.h is ignored by git so WiFi/MQTT credentials do not
 // get committed.
 
-#define APP_WIFI_STA_SSID "your-wifi-ssid"
-#define APP_WIFI_STA_PASSWORD "your-wifi-password"
+// Optional factory fallback. Leave these empty to use saved BLE/BluFi provisioning.
+#define APP_WIFI_STA_SSID ""
+#define APP_WIFI_STA_PASSWORD ""
 
 #define APP_MQTT_HOST "your-mqtt-host"
 #define APP_MQTT_PORT 1883
@@ -21,7 +22,7 @@
 #define APP_HA_AC1_NAME "Living Room AC"
 #define APP_HA_AC1_OBJECT_ID "ra4m2_ir_living_room_ac1"
 
-#define APP_HA_AUTO_CONNECT_WIFI 1
+#define APP_HA_AUTO_CONNECT_WIFI 0
 #define APP_HA_AUTO_CONNECT_MQTT 1
 
 #endif

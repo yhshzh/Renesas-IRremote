@@ -300,7 +300,7 @@ bool ProfileStore::slot_address(uint8_t slot, uint32_t *out)
         return false;
     }
 
-    if ((0U == APP_PROFILE_SLOT_COUNT) || (slot >= APP_PROFILE_SLOT_COUNT))
+    if ((0U == APP_PROFILE_STORAGE_SLOT_COUNT) || (slot >= APP_PROFILE_STORAGE_SLOT_COUNT))
     {
         set_error("bad_slot");
         return false;

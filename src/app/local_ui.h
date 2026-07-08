@@ -28,11 +28,17 @@ enum class LocalUiAction
     IFeelToggle,
     StartLearning,
     StopLearning,
+    SelectSlot1,
+    SelectSlot2,
+    SelectSlot3,
+    SelectSlot4,
     SlotNext,
     SlotPrevious,
     ReloadSlot,
     ResetBle,
     ResetWifi,
+    ResetMqtt,
+    StartWifiProvisioning,
     BroadcastState,
 };
 
@@ -43,6 +49,7 @@ public:
 
     void begin();
     void set_profile_slot(uint8_t active_slot, uint8_t slot_count);
+    void set_profile_slot_summary(uint8_t slot, bool valid, const char *protocol);
     void set_home_assistant_status(const HomeAssistantStatus &status);
     LocalUiAction poll(const AirconIrService &ir, const EspAtTransport &transport);
     void notify(const char *message);

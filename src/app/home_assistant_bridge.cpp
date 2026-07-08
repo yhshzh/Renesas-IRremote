@@ -193,14 +193,7 @@ void HomeAssistantBridge::begin(EspAtTransport &transport)
         return;
     }
 
-#if APP_HA_AUTO_CONNECT_WIFI
-    if ('\0' != APP_WIFI_STA_SSID[0])
-    {
-        transport.configure_wifi(APP_WIFI_STA_SSID, APP_WIFI_STA_PASSWORD);
-    }
-#else
     (void) transport;
-#endif
 
     next_mqtt_connect_ms_ = millis() + kInitialMqttConnectDelayMs;
 }

@@ -129,8 +129,8 @@ RemoteController::RemoteController() :
     ui_(),
     active_slot_(0U),
     last_wifi_status_version_(0U),
-    last_mqtt_status_version_(0U),
-    deferred_local_action_(LocalUiAction::None)
+    last_wifi_credentials_version_(0U),
+    last_mqtt_status_version_(0U)
 {
 }
 
@@ -147,17 +147,14 @@ void RemoteController::transport_idle_callback(void *context)
 void RemoteController::service_ui_during_transport_wait()
 {
     update_local_ui_context();
-    const LocalUiAction action = ui_.poll(ir_, transport_);
-    if ((LocalUiAction::None != action) && (LocalUiAction::None == deferred_local_action_))
-    {
-        deferred_local_action_ = action;
-    }
+    (void) ui_.poll(ir_, transport_);
 }
 
 void RemoteController::begin()
 {
     ir_.begin();
     profile_store_.begin();
+    refresh_profile_slot_summaries();
     active_slot_ = 0U;
     (void) load_profile_from_slot(active_slot_, false);
 
@@ -165,8 +162,10 @@ void RemoteController::begin()
     ui_.begin();
     transport_.set_idle_callback(&RemoteController::transport_idle_callback, this);
     transport_.begin();
+    (void) connect_configured_wifi();
     ha_.begin(transport_);
     last_wifi_status_version_ = transport_.wifi_status_version();
+    last_wifi_credentials_version_ = transport_.wifi_credentials_version();
     last_mqtt_status_version_ = transport_.mqtt_status_version();
 }
 
@@ -203,6 +202,13 @@ void RemoteController::poll()
         broadcast_state("state");
     }
 
+    const uint32_t wifi_credentials_version = transport_.wifi_credentials_version();
+    if (wifi_credentials_version != last_wifi_credentials_version_)
+    {
+        last_wifi_credentials_version_ = wifi_credentials_version;
+        save_wifi_config_from_transport();
+    }
+
     const uint32_t mqtt_status_version = transport_.mqtt_status_version();
     if (mqtt_status_version != last_mqtt_status_version_)
     {
@@ -213,13 +219,11 @@ void RemoteController::poll()
     ha_.poll(transport_, ir_);
 
     update_local_ui_context();
-    LocalUiAction action = deferred_local_action_;
-    deferred_local_action_ = LocalUiAction::None;
-    if (LocalUiAction::None == action)
+    const LocalUiAction action = ui_.poll(ir_, transport_);
+    if (LocalUiAction::None != action)
     {
-        action = ui_.poll(ir_, transport_);
+        handle_local_action(action);
     }
-    handle_local_action(action);
 }
 
 void RemoteController::handle_packet(const TransportPacket &packet)
@@ -288,7 +292,10 @@ void RemoteController::handle_packet(const TransportPacket &packet)
     else if (0 == strcmp(kind, "wifi_reset"))
     {
         send_ack(packet.link, "wifi_resetting");
-        transport_.reset_wifi();
+        if (!connect_configured_wifi())
+        {
+            transport_.reset_wifi();
+        }
         last_wifi_status_version_ = transport_.wifi_status_version();
         broadcast_state("state");
     }
@@ -501,17 +508,37 @@ void RemoteController::handle_local_action(LocalUiAction action)
             break;
         }
         case LocalUiAction::StartLearning:
+            if (ir_.is_learning())
+            {
+                break;
+            }
             ir_.start_learning();
             ui_.notify("LEARN START");
             broadcast_ack("learn_started");
             ha_.publish_state(transport_, ir_);
             break;
         case LocalUiAction::StopLearning:
+            if (!ir_.is_learning())
+            {
+                break;
+            }
             ir_.stop_learning();
             ui_.notify("LEARN STOP");
             broadcast_ack("learn_stopped");
             broadcast_state("state");
             ha_.publish_state(transport_, ir_);
+            break;
+        case LocalUiAction::SelectSlot1:
+            select_profile_slot(0U);
+            break;
+        case LocalUiAction::SelectSlot2:
+            select_profile_slot(1U);
+            break;
+        case LocalUiAction::SelectSlot3:
+            select_profile_slot(2U);
+            break;
+        case LocalUiAction::SelectSlot4:
+            select_profile_slot(3U);
             break;
         case LocalUiAction::SlotNext:
             if (0U == APP_PROFILE_SLOT_COUNT)
@@ -544,7 +571,33 @@ void RemoteController::handle_local_action(LocalUiAction action)
             break;
         case LocalUiAction::ResetWifi:
             ui_.notify("RESET WIFI");
-            transport_.reset_wifi();
+            if (!connect_configured_wifi())
+            {
+                transport_.reset_wifi();
+            }
+            last_wifi_status_version_ = transport_.wifi_status_version();
+            broadcast_state("state");
+            break;
+        case LocalUiAction::ResetMqtt:
+        {
+            char lwt_topic[160];
+            snprintf(lwt_topic, sizeof(lwt_topic), "%s/status", APP_MQTT_BASE_TOPIC);
+            ui_.notify("RESET MQTT");
+            (void) transport_.configure_mqtt(APP_MQTT_CLIENT_ID,
+                                             APP_MQTT_USERNAME,
+                                             APP_MQTT_PASSWORD,
+                                             APP_MQTT_HOST,
+                                             APP_MQTT_PORT,
+                                             lwt_topic,
+                                             "offline");
+            last_mqtt_status_version_ = transport_.mqtt_status_version();
+            broadcast_state("state");
+            ha_.publish_state(transport_, ir_);
+            break;
+        }
+        case LocalUiAction::StartWifiProvisioning:
+            ui_.notify("START PROV");
+            transport_.start_wifi_provisioning();
             last_wifi_status_version_ = transport_.wifi_status_version();
             broadcast_state("state");
             break;
@@ -709,6 +762,7 @@ bool RemoteController::load_profile_from_slot(uint8_t slot, bool show_notice)
 {
     if (!profile_store_.load_slot(slot, g_profile_buffer, sizeof(g_profile_buffer)))
     {
+        clear_profile_slot_summary(slot);
         ir_.clear_profile();
         if (show_notice)
         {
@@ -717,9 +771,12 @@ bool RemoteController::load_profile_from_slot(uint8_t slot, bool show_notice)
         return false;
     }
 
+    update_profile_slot_summary_from_json(slot, g_profile_buffer);
+
     char error[48];
     if (!ir_.restore_state_json(g_profile_buffer, error, sizeof(error)))
     {
+        clear_profile_slot_summary(slot);
         ir_.clear_profile();
         if (show_notice)
         {
@@ -751,12 +808,133 @@ void RemoteController::select_profile_slot(uint8_t slot)
     ha_.publish_state(transport_, ir_);
 }
 
+void RemoteController::refresh_profile_slot_summaries()
+{
+    for (uint8_t slot = 0U; slot < APP_PROFILE_SLOT_COUNT; slot++)
+    {
+        if (profile_store_.load_slot(slot, g_profile_buffer, sizeof(g_profile_buffer)))
+        {
+            update_profile_slot_summary_from_json(slot, g_profile_buffer);
+        }
+        else
+        {
+            clear_profile_slot_summary(slot);
+        }
+    }
+}
+
+void RemoteController::update_profile_slot_summary_from_json(uint8_t slot, const char *json)
+{
+    bool valid = false;
+    char protocol[24] = {};
+    if ((NULL == json) ||
+        !app_json_get_bool(json, "valid", &valid) ||
+        !valid ||
+        !app_json_get_string(json, "protocol", protocol, sizeof(protocol)))
+    {
+        clear_profile_slot_summary(slot);
+        return;
+    }
+
+    ui_.set_profile_slot_summary(slot, true, protocol);
+}
+
+void RemoteController::clear_profile_slot_summary(uint8_t slot)
+{
+    ui_.set_profile_slot_summary(slot, false, "");
+}
+
 void RemoteController::update_local_ui_context()
 {
     HomeAssistantStatus ha_status;
     ha_.status(&ha_status);
     ui_.set_home_assistant_status(ha_status);
     ui_.set_profile_slot(active_slot_, APP_PROFILE_SLOT_COUNT);
+}
+
+bool RemoteController::connect_configured_wifi()
+{
+    char ssid[80] = {};
+    char password[80] = {};
+    if (load_wifi_config(ssid, sizeof(ssid), password, sizeof(password)))
+    {
+        transport_.configure_wifi(ssid, password);
+        return true;
+    }
+
+    if ('\0' != APP_WIFI_STA_SSID[0])
+    {
+        transport_.configure_wifi(APP_WIFI_STA_SSID, APP_WIFI_STA_PASSWORD);
+        return true;
+    }
+
+    return false;
+}
+
+bool RemoteController::load_wifi_config(char *ssid, size_t ssid_size, char *password, size_t password_size)
+{
+    if ((NULL == ssid) || (0U == ssid_size) ||
+        (NULL == password) || (0U == password_size))
+    {
+        return false;
+    }
+
+    ssid[0] = '\0';
+    password[0] = '\0';
+    if (!profile_store_.load_slot(APP_WIFI_CONFIG_SLOT, g_profile_buffer, sizeof(g_profile_buffer)))
+    {
+        return false;
+    }
+
+    char kind[24] = {};
+    if (!app_json_get_string(g_profile_buffer, "kind", kind, sizeof(kind)) ||
+        (0 != strcmp(kind, "wifi_config")) ||
+        !app_json_get_string(g_profile_buffer, "ssid", ssid, ssid_size))
+    {
+        return false;
+    }
+
+    (void) app_json_get_string(g_profile_buffer, "password", password, password_size);
+    return ('\0' != ssid[0]);
+}
+
+void RemoteController::save_wifi_config(const char *ssid, const char *password)
+{
+    if ((NULL == ssid) || ('\0' == ssid[0]))
+    {
+        return;
+    }
+
+    char stored_ssid[80] = {};
+    char stored_password[80] = {};
+    if (load_wifi_config(stored_ssid, sizeof(stored_ssid), stored_password, sizeof(stored_password)) &&
+        (0 == strcmp(stored_ssid, ssid)) &&
+        (0 == strcmp(stored_password, (NULL == password) ? "" : password)))
+    {
+        return;
+    }
+
+    char ssid_escaped[96];
+    char password_escaped[96];
+    app_json_escape(ssid, ssid_escaped, sizeof(ssid_escaped));
+    app_json_escape(password, password_escaped, sizeof(password_escaped));
+    snprintf(g_profile_buffer,
+             sizeof(g_profile_buffer),
+             "{\"kind\":\"wifi_config\",\"version\":1,\"ssid\":\"%s\",\"password\":\"%s\"}",
+             ssid_escaped,
+             password_escaped);
+
+    (void) profile_store_.save_slot(APP_WIFI_CONFIG_SLOT, g_profile_buffer);
+}
+
+void RemoteController::save_wifi_config_from_transport()
+{
+    char ssid[80] = {};
+    char password[80] = {};
+    if (transport_.wifi_credentials(ssid, sizeof(ssid), password, sizeof(password)))
+    {
+        save_wifi_config(ssid, password);
+    }
 }
 
 void RemoteController::save_profile_to_flash()
@@ -770,7 +948,10 @@ void RemoteController::save_profile_to_flash()
 
     ir_.profile_json(g_profile_buffer, sizeof(g_profile_buffer));
     trim_line(g_profile_buffer);
-    (void) profile_store_.save_slot(active_slot_, g_profile_buffer);
+    if (profile_store_.save_slot(active_slot_, g_profile_buffer))
+    {
+        ui_.set_profile_slot_summary(active_slot_, true, status.protocol);
+    }
 }
 
 void RemoteController::broadcast_state(const char *kind)

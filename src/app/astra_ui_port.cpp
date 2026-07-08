@@ -17,6 +17,7 @@ namespace
 constexpr uint32_t kSpiTimeoutMs = 50U;
 constexpr uint32_t kDebounceMs = 12U;
 constexpr uint32_t kLongPressMs = 420U;
+constexpr uint32_t kNavigationRepeatMs = 150U;
 
 volatile bool g_spi_done = false;
 volatile bool g_spi_error = false;
@@ -142,6 +143,50 @@ void scan_key(KeyState *key, EventMask click_event, EventMask long_event)
     {
         key->long_sent = true;
         set_event(long_event);
+    }
+}
+
+void scan_navigation_key(KeyState *key, EventMask event)
+{
+    if (NULL == key)
+    {
+        return;
+    }
+
+    const uint32_t now = millis();
+    const bool raw = pin_pressed(key->pin);
+    if (raw != key->raw_pressed)
+    {
+        key->raw_pressed = raw;
+        key->changed_ms = now;
+        return;
+    }
+
+    if ((now - key->changed_ms) < kDebounceMs)
+    {
+        return;
+    }
+
+    if (raw != key->stable_pressed)
+    {
+        key->stable_pressed = raw;
+        key->long_sent = false;
+        if (raw)
+        {
+            key->pressed_ms = now;
+            set_event(event);
+        }
+        else
+        {
+            key->pressed_ms = 0U;
+        }
+        return;
+    }
+
+    if (key->stable_pressed && ((now - key->pressed_ms) >= kNavigationRepeatMs))
+    {
+        key->pressed_ms = now;
+        set_event(event);
     }
 }
 
@@ -521,9 +566,9 @@ bool astra_ui_port_begin()
 
 void astra_ui_port_poll_buttons()
 {
-    scan_key(&g_select_key, kEventPrevious, kEventPrevious);
+    scan_navigation_key(&g_select_key, kEventPrevious);
     scan_key(&g_confirm_key, kEventConfirm, kEventBack);
-    scan_key(&g_back_key, kEventNext, kEventNext);
+    scan_navigation_key(&g_back_key, kEventNext);
 }
 
 bool astra_ui_port_take_event(AstraUiButtonEvent event)

@@ -72,7 +72,7 @@ const spi_extended_cfg_t g_oled_spi_ext_cfg = { .spi_clksyn =
 		.mosi_idle = SPI_MOSI_IDLE_VALUE_FIXING_DISABLE, .parity =
 				SPI_PARITY_MODE_DISABLE, .byte_swap = SPI_BYTE_SWAP_DISABLE,
 		.spck_div = {
-		/* Actual calculated bitrate: 6250000. */.spbr = 3, .brdv = 0 },
+		/* Actual calculated bitrate: 12500000. */.spbr = 1, .brdv = 0 },
 		.spck_delay = SPI_DELAY_COUNT_1,
 		.ssl_negation_delay = SPI_DELAY_COUNT_1, .next_access_delay =
 				SPI_DELAY_COUNT_1, .burst_interframe_delay =

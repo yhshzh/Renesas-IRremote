@@ -30,7 +30,14 @@ private:
     void make_diag_json(char *payload, size_t payload_size) const;
     bool load_profile_from_slot(uint8_t slot, bool show_notice);
     void select_profile_slot(uint8_t slot);
+    void refresh_profile_slot_summaries();
+    void update_profile_slot_summary_from_json(uint8_t slot, const char *json);
+    void clear_profile_slot_summary(uint8_t slot);
     void update_local_ui_context();
+    bool connect_configured_wifi();
+    bool load_wifi_config(char *ssid, size_t ssid_size, char *password, size_t password_size);
+    void save_wifi_config(const char *ssid, const char *password);
+    void save_wifi_config_from_transport();
     void save_profile_to_flash();
     void broadcast_state(const char *kind);
     void broadcast_ack(const char *kind);
@@ -44,8 +51,8 @@ private:
     LocalUi ui_;
     uint8_t active_slot_;
     uint32_t last_wifi_status_version_;
+    uint32_t last_wifi_credentials_version_;
     uint32_t last_mqtt_status_version_;
-    LocalUiAction deferred_local_action_;
 };
 
 #endif
