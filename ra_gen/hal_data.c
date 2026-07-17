@@ -72,7 +72,7 @@ const spi_extended_cfg_t g_oled_spi_ext_cfg = { .spi_clksyn =
 		.mosi_idle = SPI_MOSI_IDLE_VALUE_FIXING_DISABLE, .parity =
 				SPI_PARITY_MODE_DISABLE, .byte_swap = SPI_BYTE_SWAP_DISABLE,
 		.spck_div = {
-		/* Actual calculated bitrate: 12500000. */.spbr = 1, .brdv = 0 },
+		/* Actual calculated bitrate: 6250000. */.spbr = 3, .brdv = 0 },
 		.spck_delay = SPI_DELAY_COUNT_1,
 		.ssl_negation_delay = SPI_DELAY_COUNT_1, .next_access_delay =
 				SPI_DELAY_COUNT_1, .burst_interframe_delay =
@@ -102,7 +102,7 @@ const spi_cfg_t g_oled_spi_cfg = { .channel = 0,
 		.eri_irq = FSP_INVALID_VECTOR,
 #endif
 
-		.rxi_ipl = (12), .txi_ipl = (12), .tei_ipl = (12), .eri_ipl = (12),
+		.rxi_ipl = (5), .txi_ipl = (5), .tei_ipl = (5), .eri_ipl = (5),
 
 		.operating_mode = SPI_MODE_MASTER,
 
@@ -150,7 +150,7 @@ const sci_uart_extended_cfg_t g_esp_uart_cfg_extend = { .clock =
 				.ircr_bits_b.irrxinv = 0, .ircr_bits_b.irtxinv = 0, }, };
 
 /** UART interface configuration */
-const uart_cfg_t g_esp_uart_cfg = { .channel = 9, .data_bits = UART_DATA_BITS_8,
+const uart_cfg_t g_esp_uart_cfg = { .channel = 2, .data_bits = UART_DATA_BITS_8,
 		.parity = UART_PARITY_OFF, .stop_bits = UART_STOP_BITS_1, .p_callback =
 				esp_uart_callback, .p_context = NULL, .p_extend =
 				&g_esp_uart_cfg_extend,
@@ -167,23 +167,23 @@ const uart_cfg_t g_esp_uart_cfg = { .channel = 9, .data_bits = UART_DATA_BITS_8,
 #endif
 #undef RA_NOT_DEFINED
 		.rxi_ipl = (3), .txi_ipl = (3), .tei_ipl = (3), .eri_ipl = (3),
-#if defined(VECTOR_NUMBER_SCI9_RXI)
-                .rxi_irq             = VECTOR_NUMBER_SCI9_RXI,
+#if defined(VECTOR_NUMBER_SCI2_RXI)
+                .rxi_irq             = VECTOR_NUMBER_SCI2_RXI,
 #else
 		.rxi_irq = FSP_INVALID_VECTOR,
 #endif
-#if defined(VECTOR_NUMBER_SCI9_TXI)
-                .txi_irq             = VECTOR_NUMBER_SCI9_TXI,
+#if defined(VECTOR_NUMBER_SCI2_TXI)
+                .txi_irq             = VECTOR_NUMBER_SCI2_TXI,
 #else
 		.txi_irq = FSP_INVALID_VECTOR,
 #endif
-#if defined(VECTOR_NUMBER_SCI9_TEI)
-                .tei_irq             = VECTOR_NUMBER_SCI9_TEI,
+#if defined(VECTOR_NUMBER_SCI2_TEI)
+                .tei_irq             = VECTOR_NUMBER_SCI2_TEI,
 #else
 		.tei_irq = FSP_INVALID_VECTOR,
 #endif
-#if defined(VECTOR_NUMBER_SCI9_ERI)
-                .eri_irq             = VECTOR_NUMBER_SCI9_ERI,
+#if defined(VECTOR_NUMBER_SCI2_ERI)
+                .eri_irq             = VECTOR_NUMBER_SCI2_ERI,
 #else
 		.eri_irq = FSP_INVALID_VECTOR,
 #endif
@@ -197,8 +197,8 @@ gpt_instance_ctrl_t g_ir_tx_gpt_ctrl;
 const gpt_extended_pwm_cfg_t g_ir_tx_gpt_pwm_extend =
 {
     .trough_ipl             = (BSP_IRQ_DISABLED),
-#if defined(VECTOR_NUMBER_GPT4_COUNTER_UNDERFLOW)
-    .trough_irq             = VECTOR_NUMBER_GPT4_COUNTER_UNDERFLOW,
+#if defined(VECTOR_NUMBER_GPT1_COUNTER_UNDERFLOW)
+    .trough_irq             = VECTOR_NUMBER_GPT1_COUNTER_UNDERFLOW,
 #else
     .trough_irq             = FSP_INVALID_VECTOR,
 #endif
@@ -232,33 +232,33 @@ const gpt_extended_cfg_t g_ir_tx_gpt_extend =
 						(BSP_IRQ_DISABLED), .compare_match_e_ipl =
 						(BSP_IRQ_DISABLED), .compare_match_f_ipl =
 						(BSP_IRQ_DISABLED),
-#if defined(VECTOR_NUMBER_GPT4_CAPTURE_COMPARE_A)
-    .capture_a_irq         = VECTOR_NUMBER_GPT4_CAPTURE_COMPARE_A,
+#if defined(VECTOR_NUMBER_GPT1_CAPTURE_COMPARE_A)
+    .capture_a_irq         = VECTOR_NUMBER_GPT1_CAPTURE_COMPARE_A,
 #else
 				.capture_a_irq = FSP_INVALID_VECTOR,
 #endif
-#if defined(VECTOR_NUMBER_GPT4_CAPTURE_COMPARE_B)
-    .capture_b_irq         = VECTOR_NUMBER_GPT4_CAPTURE_COMPARE_B,
+#if defined(VECTOR_NUMBER_GPT1_CAPTURE_COMPARE_B)
+    .capture_b_irq         = VECTOR_NUMBER_GPT1_CAPTURE_COMPARE_B,
 #else
 				.capture_b_irq = FSP_INVALID_VECTOR,
 #endif
-#if defined(VECTOR_NUMBER_GPT4_COMPARE_C)
-    .compare_match_c_irq   = VECTOR_NUMBER_GPT4_COMPARE_C,
+#if defined(VECTOR_NUMBER_GPT1_COMPARE_C)
+    .compare_match_c_irq   = VECTOR_NUMBER_GPT1_COMPARE_C,
 #else
 				.compare_match_c_irq = FSP_INVALID_VECTOR,
 #endif
-#if defined(VECTOR_NUMBER_GPT4_COMPARE_D)
-    .compare_match_d_irq   = VECTOR_NUMBER_GPT4_COMPARE_D,
+#if defined(VECTOR_NUMBER_GPT1_COMPARE_D)
+    .compare_match_d_irq   = VECTOR_NUMBER_GPT1_COMPARE_D,
 #else
 				.compare_match_d_irq = FSP_INVALID_VECTOR,
 #endif
-#if defined(VECTOR_NUMBER_GPT4_COMPARE_E)
-    .compare_match_e_irq   = VECTOR_NUMBER_GPT4_COMPARE_E,
+#if defined(VECTOR_NUMBER_GPT1_COMPARE_E)
+    .compare_match_e_irq   = VECTOR_NUMBER_GPT1_COMPARE_E,
 #else
 				.compare_match_e_irq = FSP_INVALID_VECTOR,
 #endif
-#if defined(VECTOR_NUMBER_GPT4_COMPARE_F)
-    .compare_match_f_irq   = VECTOR_NUMBER_GPT4_COMPARE_F,
+#if defined(VECTOR_NUMBER_GPT1_COMPARE_F)
+    .compare_match_f_irq   = VECTOR_NUMBER_GPT1_COMPARE_F,
 #else
 				.compare_match_f_irq = FSP_INVALID_VECTOR,
 #endif
@@ -301,7 +301,7 @@ const timer_cfg_t g_ir_tx_gpt_cfg =
 		{ .mode = TIMER_MODE_PWM,
 				/* Actual period: 0.0000263 seconds. Actual duty: 49.961977186311785%. */.period_counts =
 						(uint32_t) 0x523, .duty_cycle_counts = 0x291,
-				.source_div = (timer_source_div_t) 0, .channel = 4,
+				.source_div = (timer_source_div_t) 0, .channel = 1,
 				.p_callback = NULL,
 				/** If NULL then do not add & */
 #if defined(NULL)
@@ -311,8 +311,8 @@ const timer_cfg_t g_ir_tx_gpt_cfg =
 #endif
 				.p_extend = &g_ir_tx_gpt_extend, .cycle_end_ipl =
 						(BSP_IRQ_DISABLED),
-#if defined(VECTOR_NUMBER_GPT4_COUNTER_OVERFLOW)
-    .cycle_end_irq       = VECTOR_NUMBER_GPT4_COUNTER_OVERFLOW,
+#if defined(VECTOR_NUMBER_GPT1_COUNTER_OVERFLOW)
+    .cycle_end_irq       = VECTOR_NUMBER_GPT1_COUNTER_OVERFLOW,
 #else
 				.cycle_end_irq = FSP_INVALID_VECTOR,
 #endif

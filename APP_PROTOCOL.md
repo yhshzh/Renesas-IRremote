@@ -9,15 +9,15 @@ hal_entry -> RemoteController -> EspAtTransport + AirconIrService
 
 ## 硬件串口
 
-- RA4M2 `P601/RXD9` 接 ESP32-C3-MINI `TXD`
-- RA4M2 `P602/TXD9` 接 ESP32-C3-MINI `RXD`
+- RA4M2 `P301/RXD2` 接板上 `ESP32_RXD` 网络
+- RA4M2 `P302/TXD2` 接板上 `ESP32_TXD` 网络
 - 默认波特率：`115200`
-- SCI9 pin mux 已在当前 FSP 生成的 `ra_gen/pin_data.c` 中配置为
-  `IOPORT_PERIPHERAL_SCI1_3_5_7_9`
+- SCI2 pin mux 已在当前 FSP 生成的 `ra_gen/pin_data.c` 中配置为
+  `IOPORT_PERIPHERAL_SCI0_2_4_6_8`
 
 ## ESP-AT 初始化
 
-固件启动后会通过 SCI9 发送一组 AT 命令：
+固件启动后会通过 SCI2 发送一组 AT 命令：
 
 - `AT`
 - `ATE0`
@@ -53,15 +53,17 @@ ESP-AT 默认服务/特征：
 自动更新运行时 index：`0xC304` 用作 App 写入，`0xC305` 用作通知。默认
 index 和板级参数在 `src/app/app_board_config.h` 中维护。当前硬件红外配置为：
 
-- 红外接收头：`P005` / `BSP_IO_PORT_00_PIN_05` / ICU `IRQ10`
-- 红外发射头：`P115` / `BSP_IO_PORT_01_PIN_15` / GPT4 `GTIOCA`
+- 红外接收头：`P000` / `BSP_IO_PORT_00_PIN_00` / ICU `IRQ6`
+- 红外发射头：`P105` / `BSP_IO_PORT_01_PIN_05` / GPT1 `GTIOCA`
 
 ## Home Assistant / MQTT
 
-固件可以通过 ESP-AT 的 MQTT 命令直接接入 Home Assistant。真实 WiFi、MQTT
-和实体命名不要写进公共源码，建议复制
+固件可以通过 ESP-AT 的 MQTT 命令直接接入 Home Assistant。真实 WiFi 和
+MQTT broker 参数不要写进公共源码，建议复制
 `src/app/app_user_config.example.h` 为本地的
-`src/app/app_user_config.h`，再按每块板子修改：
+`src/app/app_user_config.h`。同一套固件可以烧录到多块板子，设备身份由
+RA4M2 芯片唯一 ID 自动生成，不需要为每块板手动改 client id、base topic
+或 HA object id。
 
 ```c
 #define APP_WIFI_STA_SSID "ZHENG"
@@ -70,33 +72,50 @@ index 和板级参数在 `src/app/app_board_config.h` 中维护。当前硬件�
 #define APP_MQTT_PORT 11883
 #define APP_MQTT_USERNAME "ra4m2"
 #define APP_MQTT_PASSWORD "ra4m2"
-#define APP_MQTT_CLIENT_ID "ra4m2_ir_bedroom"
-#define APP_MQTT_BASE_TOPIC "ra4m2_ir/bedroom"
-#define APP_HA_DEVICE_NAME "Bedroom IR Bridge"
-#define APP_HA_AC1_NAME "Bedroom AC"
-#define APP_HA_AC1_OBJECT_ID "ra4m2_ir_bedroom_ac1"
 #define APP_HA_AUTO_CONNECT_WIFI 1
 ```
 
-`APP_MQTT_CLIENT_ID`、`APP_MQTT_BASE_TOPIC` 和
-`APP_HA_AC1_OBJECT_ID` 必须在所有板子之间唯一。当前固件实现了单空调
-`ac/1`，topic 已按 `ac/<index>` 设计，后续扩展一块板子绑定多个空调时
-可以继续增加 `ac/2`、`ac/3`。
+固件会把唯一 ID 做成 8 位短 ID。假设短 ID 为 `1a2b3c4d`，运行时身份为：
+
+```text
+MQTT client id: ra4m2_ir_1a2b3c4d
+MQTT base topic: ra4m2_ir/1a2b3c4d
+HA device name: ra4m2_ir_1a2b3c4d
+HA A/C discovery name: ac1
+HA object id prefix: ra4m2_ir_1a2b3c4d_ac1
+```
+
+HA 发现三块板后会出现三个不同设备。默认 discovery 名称保持 ASCII，是为了
+让 HA 创建稳定可预测的 entity_id；中文显示由 Lovelace 页面和 HA 重命名完成。
+用户在 Home Assistant 里把设备改名为 `客厅空调`、`卧室1空调`、`卧室2空调`
+即可，不需要重新编译固件。当前固件实现了单空调 `ac/1`，topic 已按
+`ac/<index>` 设计，后续扩展一块板子绑定多个空调时可以继续增加 `ac/2`、
+`ac/3`。
 
 启动后，当 `wifi.station_ip` 有值且 `APP_MQTT_HOST` 非空时，固件会连接
 MQTT broker，发布遗嘱/在线状态：
 
 ```text
-<APP_MQTT_BASE_TOPIC>/status = online/offline
+ra4m2_ir/<short_id>/status = online/offline
 ```
 
 并向 Home Assistant Discovery 发布：
 
-- `climate.<APP_HA_AC1_OBJECT_ID>`：开关、模式、温度、风速、上下扫风
-- `switch` 实体：`quiet`、`turbo`、`econo`、`light`、`filter`、
-  `clean`、`beep`、`ifeel`
-- `switch` 实体：`learn`，用于在 HA 中开始/停止学习
-- `select` 实体：`swingh`，用于左右扫风
+- `climate.ra4m2_ir_<short_id>_ac1`：中文空调主控实体，负责开关、模式、温度、
+  风速、上下扫风
+- `switch` 实体：`静音模式`、`强劲模式`、`节能模式`、`显示灯光`、`滤网`、
+  `自清洁`、`蜂鸣提示`、`体感模式`
+- `switch` 实体：`学习红外`，用于在 HA 中开始/停止学习
+- `select` 实体：`左右扫风`
+- `button` 实体：`同步状态`、`重连 WiFi`、`重启配网`
+- 通用设备实体：设备类型下拉框、设备名称、`新增按键`、最多 20 个动态发送
+  按钮及对应的按键名称输入框，以及已学习按键和学习状态传感器
+- 槽位实体：`当前槽位` 下拉选择、`学习槽位1` 到 `学习槽位4` 按钮、
+  `槽位1协议` 到 `槽位4协议`、`槽位数量` 和 `槽位学习中` 诊断状态。每个
+  槽位协议传感器对空调显示协议名，对通用设备显示设备名称；未配置时显示
+  `未学习`
+- 诊断实体：`已学习遥控器`、`红外协议`、`最后红外帧`、`WiFi 地址`、
+  `MQTT 已连接`
 
 HA 命令 topic：
 
@@ -104,12 +123,20 @@ HA 命令 topic：
 <base>/ac/1/mode/set          off|auto|cool|heat|dry|fan_only
 <base>/ac/1/power/set         ON|OFF
 <base>/ac/1/temperature/set   16..30
-<base>/ac/1/fan/set           auto|min|low|medium|high|max
-<base>/ac/1/swingv/set        off|auto|highest|high|middle|low|lowest
-<base>/ac/1/swingh/set        off|auto|leftMax|left|middle|right|rightMax|wide
+<base>/ac/1/fan/set           自动|最小|低|中|中高|高|最大
+<base>/ac/1/swingv/set        关闭|自动|最高|偏高|中上|中间|偏低|最低
+<base>/ac/1/swingh/set        关闭|自动|最左|左|中间|右|最右|广角
 <base>/ac/1/<flag>/set        ON|OFF
 <base>/ac/1/json/set          一段完整或局部 ac_set JSON
 <base>/learn/set              ON|OFF
+<base>/action/sync/set        PRESS
+<base>/action/wifi_reset/set  PRESS
+<base>/action/ble_reset/set   PRESS
+<base>/profile/active_slot/set      槽位1|槽位2|槽位3|槽位4
+<base>/profile/slot/<n>/learn/set   PRESS，其中 n=1..4
+<base>/device/type/set              电视|机顶盒|音响|风扇|其他
+<base>/device/command/<key>/send    PRESS
+<base>/device/command/<key>/learn   PRESS
 ```
 
 其中 `<flag>` 包括 `quiet`、`turbo`、`econo`、`light`、`filter`、
@@ -133,7 +160,22 @@ HA 命令 topic：
 <base>/ac/1/swingv/state
 <base>/ac/1/swingh/state
 <base>/ac/1/<flag>/state
+<base>/ac/1/profile_valid/state
+<base>/ac/1/protocol/state
+<base>/ac/1/last_frame/state
 <base>/learn/state
+<base>/network/wifi_ip/state
+<base>/network/mqtt/state
+<base>/profile/active_slot/state
+<base>/profile/slot_count/state
+<base>/profile/slot_learning/state
+<base>/profile/slot/<n>/protocol/state
+<base>/device/type/state
+<base>/device/learned_count/state
+<base>/device/learned/state
+<base>/device/learning/state
+<base>/device/command/<key>/learned
+<base>/device/command/<key>/protocol
 <base>/event
 <base>/error
 ```
@@ -143,14 +185,19 @@ HA 命令 topic：
 同时也会写入板载 W25Q64。如果收到的 retained profile 中 `valid=false`，
 固件会清空当前内存中的空调 profile 并发布状态，不会发射红外。
 
-本地 W25Q64 当前使用最后一个 4KB sector：
+本地 W25Q64 从末尾向前分配独立的 4KB sector：
 
 ```text
-offset: 0x007FF000
-size:   4096 bytes
+slot 0..3: 设备槽位 1..4，可保存空调 profile 或通用设备类型/名称
+slot 4:    WiFi 配置
+slot 5:    通用设备类型
+slot 6..55: 电视、机顶盒、音响、风扇、其他设备各自原有的按键 1..10
+slot 56..60: 五类通用设备的设备名称和按键名称
+slot 61..110: 五类通用设备新增的按键 11..20
+slot n offset: 0x007FF000 - n * 0x1000
 ```
 
-sector 内保存 `magic/version/sequence/length/crc32 + ac_profile JSON`。板子
+每个 sector 内保存 `magic/version/sequence/length/crc32 + JSON`。板子
 启动时会先从 W25Q64 恢复 profile；如果 broker 里还有 retained profile，
 重连 MQTT 后也会订阅 `<base>/ac/1/profile` 并恢复/回写本地 flash。恢复
 profile 只更新内部状态，不会发射红外，因此重启后可以在 Home Assistant 和
@@ -158,17 +205,20 @@ profile 只更新内部状态，不会发射红外，因此重启后可以在 Ho
 
 ## OLED 本机 UI
 
-本机 OLED UI 使用 `third_party/oled-ui-astra` 实现，和 Home Assistant 使用
-同一个内部空调状态：
+本机 OLED UI 使用 `third_party/oled-ui-astra` 实现，和 Home Assistant 共享
+空调状态、通用设备类型和已学习按键状态：
 
-- 主界面是横向磁贴菜单：`空调`、`学习`、`槽位`、`联网`、`更多`，磁贴标题
-  会随当前温度、学习状态、槽位和联网状态动态变化。
+- 主界面是横向磁贴菜单：`空调`、`设备`、`槽位`、`联网`、`更多`，磁贴标题
+  会随当前温度、通用设备已学习按键数、槽位和联网状态动态变化。
 - `Select`：固定移动到上一项。
 - `OK/Confirm`：短按执行当前命令或进入当前页面，长按返回上一级页面。
 - `Back`：固定移动到下一项。
 - `空调` 页面显示当前槽位、学习状态、开关、温度、模式、风速、上下/左右
   摆风和同步。
-- `学习` 和 `槽位` 页面提供学习开始/停止、多槽位切换和当前槽位加载。
+- `设备` 页面可选择电视、机顶盒、音响、风扇或其他设备，最多逐个学习 20
+  个按键；学习一个按键后立即增加一项，名称可由 HA 修改。
+- `槽位` 页面可保存空调或通用设备。第一次确认切换槽位；空调槽位再次确认
+  开始/停止空调学习，通用设备槽位再次确认新增按键。
 - `联网` 页面显示 WiFi/MQTT/Home Assistant/BLE 状态，并提供同步、WiFi
   重置和 BLE 重置。
 - `更多` 页面提供 `turbo`、`quiet`、`econo`、
@@ -203,15 +253,15 @@ BLE 输入只接受配置的 write characteristic index；ESP-AT 在开启通知
 不在发送载波期间用 CPU 翻转 GPIO：
 
 - `g_ir_rx_irq`: `Input -> External IRQ (r_icu)`
-  - Channel: `10`
-  - Pin: `P005`
+  - Channel: `6`
+  - Pin: `P000`
   - Trigger: `Both Edge`
   - Callback: `irremote_ra4m2_recv_external_irq_callback`
   - Digital filter: enabled, `PCLK / 8`
   - Interrupt priority: `2`
 - `g_ir_tx_gpt`: `Timers -> Timer, General PWM (r_gpt)`
-  - Channel: `4`
-  - Pin: `P115`, `GTIOCA`
+  - Channel: `1`
+  - Pin: `P105`, `GTIOCA`
   - Mode: `Saw-wave PWM`
   - Period unit: `Hertz`
   - Period: `38000`
@@ -230,9 +280,9 @@ BLE 输入只接受配置的 write characteristic index；ESP-AT 在开启通知
 
 生成内容应包含 `ra/fsp/src/r_icu/r_icu.c`、`ra/fsp/src/r_gpt/r_gpt.c`，
 `ra_gen/common_data.*` 里的 `g_ir_rx_irq`，以及 `ra_gen/hal_data.*` 里的
-`g_ir_tx_gpt`。`ra_gen/pin_data.c` 中 `P115` 生成的
+`g_ir_tx_gpt`。`ra_gen/pin_data.c` 中 `P105` 生成的
 `IOPORT_PERIPHERAL_GPT1` 是该脚的 PFS 功能选择枚举名；实际 GPT 通道以
-`g_ir_tx_gpt_cfg.channel = 4` 和 `configuration.xml` 的 `gpt4.gtioca.p115`
+`g_ir_tx_gpt_cfg.channel = 1` 和 `configuration.xml` 的 `gpt1.gtioca.p105`
 为准。
 
 ## JSON 命令
@@ -251,6 +301,31 @@ BLE 输入只接受配置的 write characteristic index；ESP-AT 在开启通知
 ```json
 {"kind":"diag"}
 ```
+
+查询电视等通用红外设备状态：
+
+```json
+{"kind":"device_get_state"}
+```
+
+设置设备类型：
+
+```json
+{"kind":"device_set_type","device_type":"tv"}
+```
+
+设备类型支持 `tv`、`set_top_box`、`audio`、`fan`、`other`，也接受 Home
+Assistant 使用的中文名称。学习和发送通用设备按键：
+
+```json
+{"kind":"device_learn","key":"power"}
+{"kind":"device_send","key":"power"}
+{"kind":"device_clear","key":"power"}
+```
+
+`key` 支持 `power`、`mute`、`volume_up`、`volume_down`、`channel_up`、
+`channel_down`、`up`、`down`、`ok`、`back`。学习成功后，识别出的协议、
+数值和原始波形会一起保存；发送时可在协议发送失败时回退到原始波形。
 
 开始学习一帧红外：
 
@@ -387,8 +462,8 @@ BLE 输入只接受配置的 write characteristic index；ESP-AT 在开启通知
     }
   },
   "ir": {
-    "rx_pin": "BSP_IO_PORT_00_PIN_05",
-    "tx_pin": "BSP_IO_PORT_01_PIN_15",
+    "rx_pin": "BSP_IO_PORT_00_PIN_00",
+    "tx_pin": "BSP_IO_PORT_01_PIN_05",
     "recv_backend": "external_irq",
     "send_backend": "gpt_pwm",
     "recv_buffer_size": 1024,
@@ -420,7 +495,7 @@ BLE 输入只接受配置的 write characteristic index；ESP-AT 在开启通知
     "discovery_published": true,
     "subscriptions_ready": true,
     "profile_restored": true,
-    "base_topic": "ra4m2_ir/bedroom"
+    "base_topic": "ra4m2_ir/1a2b3c4d"
   },
   "profile_store": {
     "enabled": true,
@@ -438,23 +513,28 @@ BLE 输入只接受配置的 write characteristic index；ESP-AT 在开启通知
 ## 实机联调顺序
 
 1. 刷入 `Renesas_IRremote/build/App/Renesas_IRremote.srec`。
-2. 确认 ESP32-C3-MINI 已烧录官方 ESP-AT 固件，串口为 `115200`，接线为
-   RA4M2 `P601/RXD9 <- ESP TXD`、`P602/TXD9 -> ESP RXD`。
-3. 准备本地 `src/app/app_user_config.h`，填入 WiFi、MQTT 和每块板子的唯一
-   `APP_MQTT_BASE_TOPIC` / `APP_HA_AC1_OBJECT_ID`。
+2. 确认 ESP32-C3 已烧录与新板 IO6/IO7 映射一致的 ESP-AT 固件，RA4M2
+   使用 `P301/RXD2`、`P302/TXD2`，串口为 `115200`。
+3. 准备本地 `src/app/app_user_config.h`，填入 WiFi、MQTT host、port、
+   username、password。不要为每块板修改 client id、base topic 或 HA object id。
 4. Home Assistant 启用 MQTT 集成后重启或重新加载 MQTT，刷入固件并等待
    OLED `Network` 页显示 WiFi 地址且 `MQTT ON`。如果 OLED 不亮，先查
    `diag.ui.oled_ready`、`diag.ui.spi_open`、`diag.ui.spi_error_count`
    和 `diag.ui.spi_timeout_count`。
-5. 在 Home Assistant 中确认出现对应 `climate`、学习开关和高级功能实体。
-6. 打开 `Learn IR`，用真实空调遥控器对准接收头发一帧，确认 HA climate
+5. 在 Home Assistant 中确认每块板分别出现一个 `ra4m2_ir_<短ID>`
+   设备，并包含对应 `climate`、学习开关、高级功能、槽位、按钮和诊断实体。
+6. 在 HA 中把三个设备分别重命名为 `客厅空调`、`卧室1空调`、`卧室2空调`。
+   如果需要自定义仪表盘，可复制
+   `home_assistant/ra4m2_ir_living_room_dashboard_zh.yaml`，按文件开头说明
+   替换 `SHORT_ID` 和实体 ID。
+7. 打开 `学习红外`，用真实空调遥控器对准接收头发一帧，确认 HA climate
    状态更新，`<base>/ac/1/profile` 有 retained 消息，并且 `diag` 里的
    `profile_store.last_save_ok` 为 `true`。
-7. 在 HA 中调温度、模式、风速、摆风和高级开关，确认真实空调响应。
-8. 再用 OLED 菜单调温度、模式或风速，确认真实空调响应，并确认 HA 中状态
+8. 在 HA 中调温度、模式、风速、摆风和高级开关，确认真实空调响应。
+9. 再用 OLED 菜单调温度、模式或风速，确认真实空调响应，并确认 HA 中状态
    同步变化。
-9. 重启板子，确认它先能从 W25Q64 恢复状态，重新连上 MQTT 后仍保持同步。
-10. Flutter App 仍可作为 BLE/WiFi 诊断工具。如果 HA 未出现实体，可先用 App
+10. 重启板子，确认它先能从 W25Q64 恢复状态，重新连上 MQTT 后仍保持同步。
+11. Flutter App 仍可作为 BLE/WiFi 诊断工具。如果 HA 未出现实体，可先用 App
    查询 `diag`，检查 `mqtt.connected`、`discovery_published` 和
    `subscriptions_ready`。如果按键无响应，按下三个按键后检查
    `diag.ui.keys.next/previous/confirm/back` 是否增加。

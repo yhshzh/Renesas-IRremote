@@ -48,6 +48,7 @@ public:
 
     void begin();
     void set_idle_callback(IdleCallback callback, void *context);
+    void cancel_active_wait();
     bool poll(TransportPacket *packet);
     void send(const TransportLink &link, const char *payload);
     void broadcast(const char *payload);
@@ -101,6 +102,7 @@ private:
     bool init_ble_services();
     void mark_wifi_credentials_ready();
     void set_station_ssid(const char *ssid);
+    void set_station_password(const char *password);
     void set_wifi_ip(char *target, size_t target_size, const char *value);
     void schedule_wifi_info_query(uint32_t delay_ms, uint8_t attempts);
     void service_wifi_info_query();
@@ -128,6 +130,9 @@ private:
     char station_ssid_[64];
     char station_password_[80];
     char station_ip_[24];
+    bool station_password_known_;
+    bool station_connected_;
+    bool wifi_credentials_reported_;
     bool mqtt_connected_;
     bool wifi_provisioning_;
     uint32_t wifi_credentials_version_;
@@ -141,6 +146,7 @@ private:
     IdleCallback idle_callback_;
     void *idle_context_;
     uint32_t last_idle_callback_ms_;
+    bool wait_cancel_requested_;
 };
 
 #endif

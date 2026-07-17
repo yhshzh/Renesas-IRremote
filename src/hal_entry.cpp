@@ -255,7 +255,10 @@ void hal_entry(void)
         }
     }
 #else
-    RemoteController controller;
+    // RemoteController owns the transport, IR receive buffers, UI state, and
+    // protocol services.  Keeping it on the 8 KB main stack left too little
+    // headroom for MQTT wait callbacks that render the UI and caused STKOF.
+    static RemoteController controller;
     controller.begin();
 
     while (true)

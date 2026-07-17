@@ -6,7 +6,7 @@ icu_instance_ctrl_t g_ir_rx_irq_ctrl;
 const icu_extended_cfg_t g_ir_rx_irq_ext_cfg = { .filter_src =
 		EXTERNAL_IRQ_DIGITAL_FILTER_PCLK_DIV, };
 
-const external_irq_cfg_t g_ir_rx_irq_cfg = { .channel = 10, .trigger =
+const external_irq_cfg_t g_ir_rx_irq_cfg = { .channel = 6, .trigger =
 		EXTERNAL_IRQ_TRIG_BOTH_EDGE, .filter_enable = true, .clock_source_div =
 		EXTERNAL_IRQ_CLOCK_SOURCE_DIV_8, .p_callback =
 		irremote_ra4m2_recv_external_irq_callback,
@@ -17,8 +17,8 @@ const external_irq_cfg_t g_ir_rx_irq_cfg = { .channel = 10, .trigger =
 		.p_context = (void*) &NULL,
 #endif
 		.p_extend = (void*) &g_ir_rx_irq_ext_cfg, .ipl = (2),
-#if defined(VECTOR_NUMBER_ICU_IRQ10)
-    .irq                 = VECTOR_NUMBER_ICU_IRQ10,
+#if defined(VECTOR_NUMBER_ICU_IRQ6)
+    .irq                 = VECTOR_NUMBER_ICU_IRQ6,
 #else
 		.irq = FSP_INVALID_VECTOR,
 #endif

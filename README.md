@@ -6,6 +6,7 @@ Firmware for an RA4M2-based IR learning and transmission board. The board uses a
 
 - Learn IR frames from an onboard IR receiver
 - Transmit air-conditioner IR commands using IRremoteESP8266
+- Match TVs, set-top boxes, audio systems, fans, and other IR devices by learning ten common remote keys
 - WiFi AP/TCP control via ESP-AT
 - BLE GATT control via ESP-AT
 - Home Assistant MQTT Discovery integration for climate, learning, and advanced A/C options
@@ -22,24 +23,24 @@ The current board has the IR and ESP-AT peripherals onboard. The firmware uses t
 
 | Function | RA4M2 pin | FSP instance | Notes |
 | --- | --- | --- | --- |
-| IR receive | `P005` | `g_ir_rx_irq` / ICU IRQ10 | Both-edge external interrupt |
-| IR transmit carrier | `P115` | `g_ir_tx_gpt` / GPT4 GTIOCA | 38 kHz PWM |
-| ESP-AT UART RX | `P601/RXD9` | `g_esp_uart` / SCI9 | 115200 8N1 |
-| ESP-AT UART TX | `P602/TXD9` | `g_esp_uart` / SCI9 | 115200 8N1 |
+| IR receive | `P000` | `g_ir_rx_irq` / ICU IRQ6 | Both-edge external interrupt |
+| IR transmit carrier | `P105` | `g_ir_tx_gpt` / GPT1 GTIOCA | 38 kHz PWM |
+| ESP-AT UART RX | `P301/RXD2` | `g_esp_uart` / SCI2 | 115200 8N1 |
+| ESP-AT UART TX | `P302/TXD2` | `g_esp_uart` / SCI2 | 115200 8N1 |
 | OLED MOSI | `P109` | `g_oled_spi` / SPI0 MOSI | SSD1306 4-wire SPI |
 | OLED CLK | `P111` | `g_oled_spi` / SPI0 RSPCK | SSD1306 4-wire SPI |
-| OLED CS | `P112` | `g_oled_spi` / SPI0 SSL0 | Active low |
-| OLED DC | `P113` | GPIO output | Data/command select |
-| OLED RES | `P114` | GPIO output | Reset |
+| OLED CS | `P113` | GPIO output | Software-controlled, active low |
+| OLED DC | `P107` | GPIO output | Data/command select |
+| OLED RES | `P106` | GPIO output | Reset |
 | Key Select | `P400` | GPIO input | Active low |
 | Key Confirm | `P401` | GPIO input | Active low |
 | Key Back | `P402` | GPIO input | Active low |
-| W25Q64 QSPCLK | `P500` | `g_qspi0` / QSPI0 QSPCLK | Profile flash |
-| W25Q64 QSSL | `P501` | `g_qspi0` / QSPI0 QSSL | Active low |
-| W25Q64 QIO0 | `P502` | `g_qspi0` / QSPI0 QIO0 | Data 0 |
-| W25Q64 QIO1 | `P503` | `g_qspi0` / QSPI0 QIO1 | Data 1 |
-| W25Q64 QIO2 | `P504` | `g_qspi0` / QSPI0 QIO2 | Data 2 |
-| W25Q64 QIO3 | `P505` | `g_qspi0` / QSPI0 QIO3 | Data 3 |
+| W25Q64 QSPCLK | `P100` | `g_qspi0` / QSPI0 QSPCLK | Profile flash |
+| W25Q64 QSSL | `P112` | `g_qspi0` / QSPI0 QSSL | Active low |
+| W25Q64 QIO0 | `P102` | `g_qspi0` / QSPI0 QIO0 | Data 0 |
+| W25Q64 QIO1 | `P101` | `g_qspi0` / QSPI0 QIO1 | Data 1 |
+| W25Q64 QIO2 | `P104` | `g_qspi0` / QSPI0 QIO2 | Data 2 |
+| W25Q64 QIO3 | `P103` | `g_qspi0` / QSPI0 QIO3 | Data 3 |
 
 Default local network names:
 
@@ -113,11 +114,11 @@ cmake --build build/App
 Board-level pins and default app parameters are kept in `src/app/app_board_config.h`.
 FSP peripheral setup is stored in `configuration.xml` and generated into `ra_gen/`.
 
-Per-board WiFi, MQTT, and Home Assistant identity should be placed in an
-untracked `src/app/app_user_config.h`. Start from
-`src/app/app_user_config.example.h`; keep `APP_MQTT_CLIENT_ID`,
-`APP_MQTT_BASE_TOPIC`, and `APP_HA_AC1_OBJECT_ID` unique for each physical
-board.
+Deployment WiFi and MQTT broker settings should be placed in an untracked
+`src/app/app_user_config.h`. Start from `src/app/app_user_config.example.h`.
+MQTT client ID, base topic, Home Assistant device name, and entity object IDs
+are generated at runtime from the RA4M2 unique ID, so the same firmware image
+can be flashed to multiple physical boards.
 
 Example values for a local deployment:
 
@@ -128,13 +129,23 @@ Example values for a local deployment:
 #define APP_MQTT_PORT 11883
 #define APP_MQTT_USERNAME "ra4m2"
 #define APP_MQTT_PASSWORD "ra4m2"
-#define APP_MQTT_CLIENT_ID "ra4m2_ir_bedroom"
-#define APP_MQTT_BASE_TOPIC "ra4m2_ir/bedroom"
-#define APP_HA_DEVICE_NAME "Bedroom IR Bridge"
-#define APP_HA_AC1_NAME "Bedroom AC"
-#define APP_HA_AC1_OBJECT_ID "ra4m2_ir_bedroom_ac1"
 #define APP_HA_AUTO_CONNECT_WIFI 1
 ```
+
+For a board whose generated short ID is `1a2b3c4d`, the firmware uses:
+
+```text
+MQTT client ID: ra4m2_ir_1a2b3c4d
+MQTT base topic: ra4m2_ir/1a2b3c4d
+HA device name: ra4m2_ir_1a2b3c4d
+HA A/C discovery name: ac1
+HA object ID prefix: ra4m2_ir_1a2b3c4d_ac1
+```
+
+The default discovery names are ASCII so Home Assistant creates predictable
+entity IDs. The Lovelace template supplies Chinese card labels, and the devices
+can still be renamed in HA to user-facing names such as `客厅空调`, `卧室1空调`,
+and `卧室2空调`.
 
 The main build switches are:
 
@@ -164,13 +175,17 @@ arm-none-eabi-gdb build/App/Renesas_IRremote.elf
 ## App Protocol
 
 WiFi and BLE use newline-delimited JSON. Home Assistant uses MQTT discovery and
-topics under `APP_MQTT_BASE_TOPIC`. See [APP_PROTOCOL.md](APP_PROTOCOL.md) for
-command, response, and MQTT topic details.
+topics under the generated `ra4m2_ir/<short_id>` base topic. See
+[APP_PROTOCOL.md](APP_PROTOCOL.md) for command, response, and MQTT topic
+details.
+
+A Chinese Home Assistant dashboard template is available at
+`home_assistant/ra4m2_ir_living_room_dashboard_zh.yaml`.
 
 ## Local OLED UI
 
 The local UI is implemented with `third_party/oled-ui-astra`. The main page is
-a horizontal tile menu with five pages: A/C, Learn, Slots, Network, and More.
+a horizontal tile menu with A/C, Device, Slots, Network, and More pages.
 The tile titles update with the current temperature, learning state, active
 slot, and network state.
 
@@ -185,8 +200,18 @@ fan, swing, and sync actions. Learn and Slots expose multiple W25Q64 profile
 slots, learning start/stop, slot switching, and slot reload. Network shows
 WiFi, MQTT, Home Assistant, and BLE status plus sync/reset actions. More covers
 `turbo`, `quiet`, `econo`, `light`, `filter`, `clean`, `beep`, and `ifeel`.
+The Device page supports `TV`, `set-top box`, `audio`, `fan`, and `other`
+device types. Each type keeps its own learned key bank. Enable learning mode
+and select one of ten keys (`power`, `mute`,
+volume/channel up/down, up/down, OK, and back) to capture it; disable learning
+mode to transmit the stored key. Recognized protocols use the matching
+IRremoteESP8266 sender and unknown protocols fall back to the captured raw
+waveform. Device metadata and every key are stored in separate W25Q64 sectors.
 Successful local A/C changes send IR, save the W25Q64 profile, and publish the
 same state/profile updates used by Home Assistant.
+Home Assistant discovery also creates the generic device type selector, ten
+send buttons, ten learn buttons, and learned/learning status sensors. The
+Chinese dashboard template includes a dedicated generic-device view.
 The `diag` response includes local UI readiness, OLED SPI error counters, and
 button event counters for board bring-up.
 The Chinese OLED font is generated from `src/app/astra_ui_font.map`; update the
