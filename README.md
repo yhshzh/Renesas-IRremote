@@ -1,4 +1,6 @@
-# Renesas_IRremote
+# Renesas-remote
+
+Smart RA4M2 infrared remote with OLED UI, device learning and Home Assistant integration.
 
 Firmware for an RA4M2-based IR learning and transmission board. The board uses an onboard ESP-AT module for WiFi TCP, BLE GATT, and MQTT, and is intended to be managed primarily from Home Assistant.
 
@@ -6,7 +8,7 @@ Firmware for an RA4M2-based IR learning and transmission board. The board uses a
 
 - Learn IR frames from an onboard IR receiver
 - Transmit air-conditioner IR commands using IRremoteESP8266
-- Match TVs, set-top boxes, audio systems, fans, and other IR devices by learning ten common remote keys
+- Match TVs, set-top boxes, audio systems, fans, and other IR devices with up to 20 dynamically named learned keys
 - WiFi AP/TCP control via ESP-AT
 - BLE GATT control via ESP-AT
 - Home Assistant MQTT Discovery integration for climate, learning, and advanced A/C options
