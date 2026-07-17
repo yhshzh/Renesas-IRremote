@@ -27,7 +27,10 @@ constexpr uint8_t kIconWidth = 30U;
 constexpr uint8_t kIconHeight = 30U;
 constexpr uint8_t kIconStride = (kIconWidth + 7U) / 8U;
 constexpr float kControlOptionAnimationSpeed = 88.0f;
-constexpr float kSlotPageAnimationSpeed = 140.0f;
+// Astra's easing formula requires speeds below 100. Values at or above 100
+// make the selector move away from its target instead of converging on it.
+constexpr float kSelectorAnimationSpeed = 98.0f;
+constexpr float kSlotPageAnimationSpeed = 98.0f;
 
 AirconStatus g_air_status;
 TransportStatus g_transport_status;
@@ -575,10 +578,10 @@ void build_pages()
     astra::getUIConfig().logoCopyRightFont = astra_ui_port_main_font();
     astra::getUIConfig().listAnimationSpeed = 96.0f;
     astra::getUIConfig().tileAnimationSpeed = 96.0f;
-    astra::getUIConfig().selectorXAnimationSpeed = 160.0f;
-    astra::getUIConfig().selectorYAnimationSpeed = 160.0f;
-    astra::getUIConfig().selectorWidthAnimationSpeed = 160.0f;
-    astra::getUIConfig().selectorHeightAnimationSpeed = 160.0f;
+    astra::getUIConfig().selectorXAnimationSpeed = kSelectorAnimationSpeed;
+    astra::getUIConfig().selectorYAnimationSpeed = kSelectorAnimationSpeed;
+    astra::getUIConfig().selectorWidthAnimationSpeed = kSelectorAnimationSpeed;
+    astra::getUIConfig().selectorHeightAnimationSpeed = kSelectorAnimationSpeed;
     astra::getUIConfig().cameraAnimationSpeed = 90.0f;
 
     g_control_page.pic = make_aircon_icon();
