@@ -70,6 +70,93 @@ bool copy_quoted_field(const char *line, char *out, size_t out_size)
     return true;
 }
 
+bool copy_value_text(const char *value, char *out, size_t out_size)
+{
+    if ((NULL == value) || (NULL == out) || (0U == out_size))
+    {
+        return false;
+    }
+
+    while ((' ' == *value) || ('\t' == *value) || (',' == *value))
+    {
+        value++;
+    }
+
+    if ('"' == *value)
+    {
+        return copy_quoted_field(value, out, out_size);
+    }
+
+    size_t len = strlen(value);
+    while ((len > 0U) &&
+           ((' ' == value[len - 1U]) || ('\t' == value[len - 1U])))
+    {
+        len--;
+    }
+
+    const size_t copy_len = (len < (out_size - 1U)) ? len : (out_size - 1U);
+    memcpy(out, value, copy_len);
+    out[copy_len] = '\0';
+    return true;
+}
+
+bool copy_prefixed_value(const char *line, const char *prefix, char *out, size_t out_size)
+{
+    if ((NULL == line) || (NULL == prefix))
+    {
+        return false;
+    }
+
+    const size_t prefix_len = strlen(prefix);
+    if (0 != strncmp(line, prefix, prefix_len))
+    {
+        return false;
+    }
+
+    return copy_value_text(line + prefix_len, out, out_size);
+}
+
+bool copy_marker_value(const char *line, const char *marker, char *out, size_t out_size)
+{
+    if ((NULL == line) || (NULL == marker))
+    {
+        return false;
+    }
+
+    const char *pos = strstr(line, marker);
+    if (NULL == pos)
+    {
+        return false;
+    }
+
+    return copy_value_text(pos + strlen(marker), out, out_size);
+}
+
+bool copy_station_ssid_from_line(const char *line, char *out, size_t out_size)
+{
+    return copy_prefixed_value(line, "+SSID:", out, out_size) ||
+           copy_prefixed_value(line, "+BLUFI:RECV_STA_SSID:", out, out_size) ||
+           copy_prefixed_value(line, "+BLUFI:STA_SSID:", out, out_size) ||
+           copy_marker_value(line, "RECV_STA_SSID:", out, out_size) ||
+           copy_marker_value(line, "RECV_STA_SSID,", out, out_size) ||
+           copy_marker_value(line, "STA_SSID:", out, out_size);
+}
+
+bool copy_station_password_from_line(const char *line, char *out, size_t out_size)
+{
+    return copy_prefixed_value(line, "+PASSWORD:", out, out_size) ||
+           copy_prefixed_value(line, "+BLUFI:RECV_STA_PASSWORD:", out, out_size) ||
+           copy_prefixed_value(line, "+BLUFI:RECV_STA_PASSWD:", out, out_size) ||
+           copy_prefixed_value(line, "+BLUFI:STA_PASSWORD:", out, out_size) ||
+           copy_prefixed_value(line, "+BLUFI:STA_PASSWD:", out, out_size) ||
+           copy_marker_value(line, "RECV_STA_PASSWORD:", out, out_size) ||
+           copy_marker_value(line, "RECV_STA_PASSWORD,", out, out_size) ||
+           copy_marker_value(line, "RECV_STA_PASSWD:", out, out_size) ||
+           copy_marker_value(line, "RECV_STA_PASSWD,", out, out_size) ||
+           copy_marker_value(line, "STA_PASSWORD:", out, out_size) ||
+           copy_marker_value(line, "STA_PASSWD:", out, out_size);
+}
+
 }
 
 EspAtTransport::EspAtTransport() :
@@ -93,6 +180,9 @@ EspAtTransport::EspAtTransport() :
     station_ssid_(),
     station_password_(),
     station_ip_(),
+    station_password_known_(false),
+    station_connected_(false),
+    wifi_credentials_reported_(false),
     mqtt_connected_(false),
     wifi_provisioning_(false),
     wifi_credentials_version_(0U),
@@ -125,6 +215,8 @@ void EspAtTransport::begin()
     send_at_wait("AT", 1000U);
     drain_rx(100U);
     send_at_wait("ATE0", 1000U);
+    send_at_wait("AT+SYSSTORE=1", 1000U, false);
+    send_at_wait("AT+CWAUTOCONN=1", 1000U, false);
     send_at_wait("AT+CWMODE=3", 1000U);
 
     char command[96];
@@ -138,9 +230,9 @@ void EspAtTransport::begin()
     send_at_wait("AT+CIPMUX=1", 1000U);
     snprintf(command, sizeof(command), "AT+CIPSERVER=1,%u", static_cast<unsigned int>(APP_TRANSPORT_TCP_PORT));
     send_at_wait(command, 1000U);
-    schedule_wifi_info_query(100U, 2U);
+    schedule_wifi_info_query(1000U, 12U);
 
-    (void) init_ble_services();
+    start_wifi_provisioning();
 }
 
 bool EspAtTransport::poll(TransportPacket *packet)
@@ -239,8 +331,9 @@ void EspAtTransport::configure_wifi(const char *ssid, const char *password)
     app_json_escape(ssid, ssid_escaped, sizeof(ssid_escaped));
     app_json_escape(password, password_escaped, sizeof(password_escaped));
     set_station_ssid(ssid);
-    copy_text(station_password_, sizeof(station_password_), password);
-    wifi_provisioning_ = false;
+    set_station_password(password);
+    station_connected_ = false;
+    wifi_credentials_reported_ = false;
     snprintf(command,
              sizeof(command),
              "AT+CWJAP=\"%s\",\"%s\"",
@@ -264,13 +357,7 @@ void EspAtTransport::reset_wifi()
 
 void EspAtTransport::reset_ble()
 {
-    if (last_ble_conn_ >= 0)
-    {
-        return;
-    }
-
-    send_at_wait("AT+BLEADVSTOP", 1000U, false);
-    send_at_wait("AT+BLEADVSTART", 1000U);
+    start_wifi_provisioning();
 }
 
 void EspAtTransport::start_wifi_provisioning()
@@ -281,48 +368,67 @@ void EspAtTransport::start_wifi_provisioning()
         wifi_status_version_++;
     }
 
-    if (last_ble_conn_ >= 0)
+    auto stop_ble_for_blufi = [this]() -> bool
     {
-        char disconnect_command[40];
-        snprintf(disconnect_command, sizeof(disconnect_command), "AT+BLEDISCONN=%d", last_ble_conn_);
-        send_at_wait(disconnect_command, 1000U, false);
+        if (last_ble_conn_ >= 0)
+        {
+            char disconnect_command[40];
+            snprintf(disconnect_command, sizeof(disconnect_command), "AT+BLEDISCONN=%d", last_ble_conn_);
+            send_at_wait(disconnect_command, 1000U, false);
+            R_BSP_SoftwareDelay(300U, BSP_DELAY_UNITS_MILLISECONDS);
+            drain_rx(200U);
+        }
+
+        send_at_wait("AT+BLEADVSTOP", 1000U, false);
+        R_BSP_SoftwareDelay(100U, BSP_DELAY_UNITS_MILLISECONDS);
+        send_at_wait("AT+BLEGATTSSRVSTOP", 1000U, false);
+        R_BSP_SoftwareDelay(100U, BSP_DELAY_UNITS_MILLISECONDS);
+        bool ble_stopped = send_at_wait("AT+BLEINIT=0", 3000U, false);
+        if (!ble_stopped)
+        {
+            drain_rx(300U);
+            R_BSP_SoftwareDelay(200U, BSP_DELAY_UNITS_MILLISECONDS);
+            ble_stopped = send_at_wait("AT+BLEINIT=0", 3000U, false);
+        }
+        drain_rx(200U);
+        last_ble_conn_ = -1;
+        return true;
+    };
+
+    auto start_blufi = [this]() -> bool
+    {
+        char command[64];
+        send_at_wait("AT+BLUFI=0", 2000U, false);
+        R_BSP_SoftwareDelay(100U, BSP_DELAY_UNITS_MILLISECONDS);
+        drain_rx(200U);
+
+        snprintf(command, sizeof(command), "AT+BLUFINAME=\"%s\"", kBluFiName);
+        if (!send_at_wait(command, 1000U))
+        {
+            return false;
+        }
+
+        R_BSP_SoftwareDelay(100U, BSP_DELAY_UNITS_MILLISECONDS);
+        return send_at_wait("AT+BLUFI=1", 5000U);
+    };
+
+    if (!stop_ble_for_blufi())
+    {
+        return;
+    }
+
+    if (!start_blufi())
+    {
+        drain_rx(300U);
         R_BSP_SoftwareDelay(300U, BSP_DELAY_UNITS_MILLISECONDS);
-        drain_rx(200U);
-    }
-    send_at_wait("AT+BLEADVSTOP", 1000U, false);
-    R_BSP_SoftwareDelay(100U, BSP_DELAY_UNITS_MILLISECONDS);
-    send_at_wait("AT+BLEGATTSSRVSTOP", 1000U, false);
-    R_BSP_SoftwareDelay(100U, BSP_DELAY_UNITS_MILLISECONDS);
-    bool ble_stopped = send_at_wait("AT+BLEINIT=0", 3000U, false);
-    if (!ble_stopped)
-    {
-        drain_rx(200U);
-        ble_stopped = send_at_wait("AT+BLEINIT=0", 3000U, false);
-    }
-    drain_rx(200U);
-    last_ble_conn_ = -1;
-    if (!ble_stopped)
-    {
-        (void) init_ble_services();
-        return;
+        if (!stop_ble_for_blufi() || !start_blufi())
+        {
+            return;
+        }
     }
 
-    char command[64];
-    send_at_wait("AT+BLUFI=0", 2000U, false);
-    snprintf(command, sizeof(command), "AT+BLUFINAME=\"%s\"", kBluFiName);
-    if (!send_at_wait(command, 1000U))
-    {
-        (void) init_ble_services();
-        return;
-    }
-    if (send_at_wait("AT+BLUFI=1", 5000U))
-    {
-        wifi_provisioning_ = true;
-        wifi_status_version_++;
-        return;
-    }
-
-    (void) init_ble_services();
+    wifi_provisioning_ = true;
+    wifi_status_version_++;
 }
 
 bool EspAtTransport::configure_mqtt(const char *client_id,
@@ -532,7 +638,8 @@ bool EspAtTransport::wifi_credentials(char *ssid,
 {
     if ((NULL == ssid) || (0U == ssid_size) ||
         (NULL == password) || (0U == password_size) ||
-        ('\0' == station_ssid_[0]))
+        ('\0' == station_ssid_[0]) ||
+        !station_password_known_)
     {
         return false;
     }
@@ -1170,13 +1277,26 @@ void EspAtTransport::process_wifi_line(const char *line)
         return;
     }
 
-    if (0 == strncmp(line, "+SSID:", 6U))
+    char value[80];
+    auto station_has_ip = [this]() {
+        const bool was_connected = station_connected_;
+        station_connected_ = true;
+        mark_wifi_credentials_ready();
+        if (!was_connected)
+        {
+            wifi_status_version_++;
+        }
+    };
+
+    if (copy_station_ssid_from_line(line, value, sizeof(value)))
     {
-        set_station_ssid(line + 6U);
+        set_station_ssid(value);
+        mark_wifi_credentials_ready();
     }
-    else if (0 == strncmp(line, "+PASSWORD:", 10U))
+    else if (copy_station_password_from_line(line, value, sizeof(value)))
     {
-        copy_text(station_password_, sizeof(station_password_), line + 10U);
+        set_station_password(value);
+        mark_wifi_credentials_ready();
     }
     else if (0 == strncmp(line, "+CWJAP:", 7U))
     {
@@ -1184,6 +1304,7 @@ void EspAtTransport::process_wifi_line(const char *line)
         if (copy_quoted_field(line + 7U, ssid, sizeof(ssid)))
         {
             set_station_ssid(ssid);
+            mark_wifi_credentials_ready();
         }
     }
     else if (0 == strncmp(line, "+CIFSR:APIP,", 12U))
@@ -1200,21 +1321,26 @@ void EspAtTransport::process_wifi_line(const char *line)
         if (copy_quoted_field(line + 13, ip, sizeof(ip)))
         {
             set_wifi_ip(station_ip_, sizeof(station_ip_), ip);
+            if (('\0' != ip[0]) && (0 != strcmp(ip, "0.0.0.0")))
+            {
+                station_has_ip();
+            }
         }
     }
     else if (0 == strcmp(line, "WIFI GOT IP"))
     {
-        mark_wifi_credentials_ready();
-        if (wifi_provisioning_)
-        {
-            wifi_provisioning_ = false;
-            send_at_wait("AT+BLUFI=0", 2000U, false);
-            (void) init_ble_services();
-        }
+        station_has_ip();
+        schedule_wifi_info_query(100U, 4U);
+    }
+    else if ((0 == strcmp(line, "+BLUFI:STA_GOT_IP")) ||
+             (0 == strcmp(line, "+BLUFI:WIFI_GOT_IP")))
+    {
+        station_has_ip();
         schedule_wifi_info_query(100U, 4U);
     }
     else if ((0 == strcmp(line, "WIFI DISCONNECT")) || (0 == strcmp(line, "WIFI DISCONNECTED")))
     {
+        station_connected_ = false;
         set_wifi_ip(station_ip_, sizeof(station_ip_), "");
         if (mqtt_connected_)
         {
@@ -1281,12 +1407,16 @@ bool EspAtTransport::init_ble_services()
 
 void EspAtTransport::mark_wifi_credentials_ready()
 {
-    if ('\0' == station_ssid_[0])
+    if (('\0' == station_ssid_[0]) ||
+        !station_password_known_ ||
+        !station_connected_ ||
+        wifi_credentials_reported_)
     {
         return;
     }
 
     wifi_credentials_version_++;
+    wifi_credentials_reported_ = true;
 }
 
 void EspAtTransport::set_station_ssid(const char *ssid)
@@ -1296,6 +1426,19 @@ void EspAtTransport::set_station_ssid(const char *ssid)
     {
         copy_text(station_ssid_, sizeof(station_ssid_), next);
         wifi_status_version_++;
+        wifi_credentials_reported_ = false;
+    }
+}
+
+void EspAtTransport::set_station_password(const char *password)
+{
+    const char *next = (NULL == password) ? "" : password;
+    if (!station_password_known_ ||
+        (0 != strncmp(station_password_, next, sizeof(station_password_))))
+    {
+        copy_text(station_password_, sizeof(station_password_), next);
+        station_password_known_ = true;
+        wifi_credentials_reported_ = false;
     }
 }
 

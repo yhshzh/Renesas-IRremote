@@ -30,6 +30,12 @@ public:
                        bool *profile_changed);
     void publish_state(EspAtTransport &transport, const AirconIrService &ir);
     void publish_profile(EspAtTransport &transport, const AirconIrService &ir);
+    void publish_slot_state(EspAtTransport &transport,
+                            uint8_t active_slot,
+                            uint8_t slot_count,
+                            bool learning,
+                            const bool *slot_valid,
+                            const char slot_protocols[][24]);
     void publish_ack(EspAtTransport &transport, const char *kind);
     void status(HomeAssistantStatus *out) const;
 
@@ -38,6 +44,7 @@ private:
     void ensure_mqtt(EspAtTransport &transport);
     void publish_discovery(EspAtTransport &transport);
     void publish_availability(EspAtTransport &transport, bool online);
+    void publish_network_state(EspAtTransport &transport);
     void subscribe_commands(EspAtTransport &transport);
     void publish_error(EspAtTransport &transport, const char *code);
     bool apply_command(const char *topic,

@@ -113,11 +113,11 @@ cmake --build build/App
 Board-level pins and default app parameters are kept in `src/app/app_board_config.h`.
 FSP peripheral setup is stored in `configuration.xml` and generated into `ra_gen/`.
 
-Per-board WiFi, MQTT, and Home Assistant identity should be placed in an
-untracked `src/app/app_user_config.h`. Start from
-`src/app/app_user_config.example.h`; keep `APP_MQTT_CLIENT_ID`,
-`APP_MQTT_BASE_TOPIC`, and `APP_HA_AC1_OBJECT_ID` unique for each physical
-board.
+Deployment WiFi and MQTT broker settings should be placed in an untracked
+`src/app/app_user_config.h`. Start from `src/app/app_user_config.example.h`.
+MQTT client ID, base topic, Home Assistant device name, and entity object IDs
+are generated at runtime from the RA4M2 unique ID, so the same firmware image
+can be flashed to multiple physical boards.
 
 Example values for a local deployment:
 
@@ -128,13 +128,23 @@ Example values for a local deployment:
 #define APP_MQTT_PORT 11883
 #define APP_MQTT_USERNAME "ra4m2"
 #define APP_MQTT_PASSWORD "ra4m2"
-#define APP_MQTT_CLIENT_ID "ra4m2_ir_bedroom"
-#define APP_MQTT_BASE_TOPIC "ra4m2_ir/bedroom"
-#define APP_HA_DEVICE_NAME "Bedroom IR Bridge"
-#define APP_HA_AC1_NAME "Bedroom AC"
-#define APP_HA_AC1_OBJECT_ID "ra4m2_ir_bedroom_ac1"
 #define APP_HA_AUTO_CONNECT_WIFI 1
 ```
+
+For a board whose generated short ID is `1a2b3c4d`, the firmware uses:
+
+```text
+MQTT client ID: ra4m2_ir_1a2b3c4d
+MQTT base topic: ra4m2_ir/1a2b3c4d
+HA device name: ra4m2_ir_1a2b3c4d
+HA A/C discovery name: ac1
+HA object ID prefix: ra4m2_ir_1a2b3c4d_ac1
+```
+
+The default discovery names are ASCII so Home Assistant creates predictable
+entity IDs. The Lovelace template supplies Chinese card labels, and the devices
+can still be renamed in HA to user-facing names such as `客厅空调`, `卧室1空调`,
+and `卧室2空调`.
 
 The main build switches are:
 
@@ -164,8 +174,12 @@ arm-none-eabi-gdb build/App/Renesas_IRremote.elf
 ## App Protocol
 
 WiFi and BLE use newline-delimited JSON. Home Assistant uses MQTT discovery and
-topics under `APP_MQTT_BASE_TOPIC`. See [APP_PROTOCOL.md](APP_PROTOCOL.md) for
-command, response, and MQTT topic details.
+topics under the generated `ra4m2_ir/<short_id>` base topic. See
+[APP_PROTOCOL.md](APP_PROTOCOL.md) for command, response, and MQTT topic
+details.
+
+A Chinese Home Assistant dashboard template is available at
+`home_assistant/ra4m2_ir_living_room_dashboard_zh.yaml`.
 
 ## Local OLED UI
 

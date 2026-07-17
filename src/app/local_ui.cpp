@@ -1017,7 +1017,7 @@ void draw_ha_detail()
              g_ha_status.subscriptions_ready ? "开" : "关");
 
     draw_network_detail_line(13.0f, std::string("HA ") + ha_state_cn());
-    draw_network_detail_line(29.0f, APP_MQTT_BASE_TOPIC);
+    draw_network_detail_line(29.0f, g_ha_status.base_topic[0] ? g_ha_status.base_topic : "--");
     draw_network_detail_line(45.0f, flags);
 }
 
@@ -1160,7 +1160,7 @@ const char *translate_notice(const char *message)
     }
     if (0 == strcmp(message, "RESET BLE"))
     {
-        return "重试蓝牙";
+        return "重启配网";
     }
     if (0 == strcmp(message, "RESET MQTT"))
     {

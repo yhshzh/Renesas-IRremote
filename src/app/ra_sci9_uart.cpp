@@ -1,5 +1,6 @@
 #include "app/ra_sci9_uart.h"
 
+#include "Arduino.h"
 #include "hal_data.h"
 
 #include <string.h>
@@ -80,9 +81,15 @@ bool open_uart()
 
 void wait_tx_complete()
 {
+    const uint32_t start = millis();
     while (!g_tx_complete)
     {
-        ;
+        if ((millis() - start) > 100U)
+        {
+            g_uart_error_count++;
+            g_tx_complete = true;
+            break;
+        }
     }
 }
 }

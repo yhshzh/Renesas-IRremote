@@ -4,7 +4,13 @@
 #include <string.h>
 
 #include "Arduino.h"
+#include "app/app_identity.h"
 #include "app/app_json.h"
+
+#undef APP_MQTT_CLIENT_ID
+#undef APP_MQTT_BASE_TOPIC
+#define APP_MQTT_CLIENT_ID (app_identity_get()->mqtt_client_id)
+#define APP_MQTT_BASE_TOPIC (app_identity_get()->mqtt_base_topic)
 
 #define APP_STRINGIFY_HELPER(value) #value
 #define APP_STRINGIFY(value) APP_STRINGIFY_HELPER(value)
@@ -128,9 +134,14 @@ RemoteController::RemoteController() :
     profile_store_(),
     ui_(),
     active_slot_(0U),
+    slot_valid_(),
+    slot_protocols_(),
+    last_ha_active_slot_(0xFFU),
     last_wifi_status_version_(0U),
     last_wifi_credentials_version_(0U),
-    last_mqtt_status_version_(0U)
+    last_mqtt_status_version_(0U),
+    last_ha_learning_(false),
+    ha_slot_state_dirty_(true)
 {
 }
 
@@ -162,7 +173,6 @@ void RemoteController::begin()
     ui_.begin();
     transport_.set_idle_callback(&RemoteController::transport_idle_callback, this);
     transport_.begin();
-    (void) connect_configured_wifi();
     ha_.begin(transport_);
     last_wifi_status_version_ = transport_.wifi_status_version();
     last_wifi_credentials_version_ = transport_.wifi_credentials_version();
@@ -175,7 +185,11 @@ void RemoteController::poll()
     while (transport_.poll(&packet))
     {
         bool profile_changed = false;
-        if (!ha_.handle_packet(packet, transport_, ir_, &profile_changed))
+        if (handle_ha_slot_packet(packet))
+        {
+            ha_slot_state_dirty_ = true;
+        }
+        else if (!ha_.handle_packet(packet, transport_, ir_, &profile_changed))
         {
             handle_packet(packet);
         }
@@ -193,6 +207,7 @@ void RemoteController::poll()
         save_profile_to_flash();
         ha_.publish_profile(transport_, ir_);
         ha_.publish_state(transport_, ir_);
+        ha_slot_state_dirty_ = true;
     }
 
     const uint32_t wifi_status_version = transport_.wifi_status_version();
@@ -214,9 +229,11 @@ void RemoteController::poll()
     {
         last_mqtt_status_version_ = mqtt_status_version;
         broadcast_state("state");
+        ha_slot_state_dirty_ = true;
     }
 
     ha_.poll(transport_, ir_);
+    publish_ha_slot_state_if_needed(false);
 
     update_local_ui_context();
     const LocalUiAction action = ui_.poll(ir_, transport_);
@@ -309,6 +326,50 @@ void RemoteController::handle_packet(const TransportPacket &packet)
     {
         send_error(packet.link, "unknown_kind");
     }
+}
+
+bool RemoteController::handle_ha_slot_packet(const TransportPacket &packet)
+{
+    if (TransportKind::Mqtt != packet.link.kind)
+    {
+        return false;
+    }
+
+    if (matches_ha_topic(packet.topic, "profile/active_slot/set"))
+    {
+        uint8_t slot = 0U;
+        if (!parse_slot_number(packet.payload, &slot))
+        {
+            ha_.publish_ack(transport_, "bad_slot");
+            return true;
+        }
+
+        select_profile_slot(slot);
+        ha_.publish_ack(transport_, "slot_selected");
+        ha_.publish_slot_state(transport_,
+                               active_slot_,
+                               APP_PROFILE_SLOT_COUNT,
+                               ir_.is_learning(),
+                               slot_valid_,
+                               slot_protocols_);
+        return true;
+    }
+
+    for (uint8_t slot = 0U; slot < APP_PROFILE_SLOT_COUNT; slot++)
+    {
+        char suffix[48];
+        snprintf(suffix,
+                 sizeof(suffix),
+                 "profile/slot/%u/learn/set",
+                 static_cast<unsigned int>(slot + 1U));
+        if (matches_ha_topic(packet.topic, suffix))
+        {
+            start_learning_on_slot(slot);
+            return true;
+        }
+    }
+
+    return false;
 }
 
 void RemoteController::handle_local_action(LocalUiAction action)
@@ -806,6 +867,34 @@ void RemoteController::select_profile_slot(uint8_t slot)
     broadcast_state("state");
     ha_.publish_profile(transport_, ir_);
     ha_.publish_state(transport_, ir_);
+    ha_slot_state_dirty_ = true;
+}
+
+void RemoteController::start_learning_on_slot(uint8_t slot)
+{
+    if ((0U == APP_PROFILE_SLOT_COUNT) || (slot >= APP_PROFILE_SLOT_COUNT))
+    {
+        ha_.publish_ack(transport_, "bad_slot");
+        return;
+    }
+
+    if (active_slot_ != slot)
+    {
+        select_profile_slot(slot);
+    }
+
+    ir_.start_learning();
+    ui_.notify("LEARN SLOT");
+    broadcast_ack("learn_started");
+    ha_.publish_ack(transport_, "learn_slot_started");
+    ha_.publish_state(transport_, ir_);
+    ha_.publish_slot_state(transport_,
+                           active_slot_,
+                           APP_PROFILE_SLOT_COUNT,
+                           ir_.is_learning(),
+                           slot_valid_,
+                           slot_protocols_);
+    ha_slot_state_dirty_ = true;
 }
 
 void RemoteController::refresh_profile_slot_summaries()
@@ -837,11 +926,90 @@ void RemoteController::update_profile_slot_summary_from_json(uint8_t slot, const
     }
 
     ui_.set_profile_slot_summary(slot, true, protocol);
+    if (slot < APP_PROFILE_SLOT_COUNT)
+    {
+        slot_valid_[slot] = true;
+        snprintf(slot_protocols_[slot], sizeof(slot_protocols_[slot]), "%s", protocol);
+    }
 }
 
 void RemoteController::clear_profile_slot_summary(uint8_t slot)
 {
     ui_.set_profile_slot_summary(slot, false, "");
+    if (slot < APP_PROFILE_SLOT_COUNT)
+    {
+        slot_valid_[slot] = false;
+        slot_protocols_[slot][0] = '\0';
+    }
+}
+
+bool RemoteController::matches_ha_topic(const char *topic, const char *suffix) const
+{
+    if ((NULL == topic) || (NULL == suffix))
+    {
+        return false;
+    }
+
+    char expected[160];
+    if ('\0' == suffix[0])
+    {
+        snprintf(expected, sizeof(expected), "%s", APP_MQTT_BASE_TOPIC);
+    }
+    else
+    {
+        snprintf(expected, sizeof(expected), "%s/%s", APP_MQTT_BASE_TOPIC, suffix);
+    }
+    return 0 == strcmp(topic, expected);
+}
+
+bool RemoteController::parse_slot_number(const char *value, uint8_t *slot) const
+{
+    if ((NULL == value) || (NULL == slot))
+    {
+        return false;
+    }
+
+    for (const char *p = value; '\0' != *p; p++)
+    {
+        if ((*p >= '1') && (*p <= '9'))
+        {
+            const uint8_t parsed_slot = static_cast<uint8_t>(*p - '1');
+            if (parsed_slot < APP_PROFILE_SLOT_COUNT)
+            {
+                *slot = parsed_slot;
+                return true;
+            }
+            return false;
+        }
+    }
+
+    return false;
+}
+
+void RemoteController::publish_ha_slot_state_if_needed(bool force)
+{
+    const bool learning = ir_.is_learning();
+    if (!transport_.mqtt_connected())
+    {
+        ha_slot_state_dirty_ = true;
+        return;
+    }
+
+    if (force ||
+        ha_slot_state_dirty_ ||
+        (last_ha_active_slot_ != active_slot_) ||
+        (last_ha_learning_ != learning))
+    {
+        ha_.publish_slot_state(transport_,
+                               active_slot_,
+                               APP_PROFILE_SLOT_COUNT,
+                               learning,
+                               slot_valid_,
+                               slot_protocols_);
+        last_ha_active_slot_ = active_slot_;
+        last_ha_learning_ = learning;
+        ha_slot_state_dirty_ = false;
+    }
 }
 
 void RemoteController::update_local_ui_context()
@@ -951,6 +1119,15 @@ void RemoteController::save_profile_to_flash()
     if (profile_store_.save_slot(active_slot_, g_profile_buffer))
     {
         ui_.set_profile_slot_summary(active_slot_, true, status.protocol);
+        if (active_slot_ < APP_PROFILE_SLOT_COUNT)
+        {
+            slot_valid_[active_slot_] = true;
+            snprintf(slot_protocols_[active_slot_],
+                     sizeof(slot_protocols_[active_slot_]),
+                     "%s",
+                     status.protocol);
+        }
+        ha_slot_state_dirty_ = true;
     }
 }
 

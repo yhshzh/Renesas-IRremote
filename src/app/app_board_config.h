@@ -65,6 +65,9 @@
 #define APP_MQTT_PASSWORD ""
 #endif
 
+// These identity defaults are compile-time fallbacks only. The product path uses
+// app_identity.cpp to derive MQTT and Home Assistant identity from the RA4M2
+// unique ID, so one firmware image can be used on multiple boards.
 #ifndef APP_MQTT_CLIENT_ID
 #define APP_MQTT_CLIENT_ID "ra4m2_ir_board1"
 #endif
@@ -78,11 +81,11 @@
 #endif
 
 #ifndef APP_HA_DEVICE_NAME
-#define APP_HA_DEVICE_NAME "RA4M2 IR Board 1"
+#define APP_HA_DEVICE_NAME "RA4M2 红外网关 1"
 #endif
 
 #ifndef APP_HA_AC1_NAME
-#define APP_HA_AC1_NAME "Air Conditioner 1"
+#define APP_HA_AC1_NAME "空调 1"
 #endif
 
 #ifndef APP_HA_AC1_OBJECT_ID
