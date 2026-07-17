@@ -83,12 +83,12 @@
       <configSetting altId="p505.gpio_mode.gpio_mode_peripheral" configurationId="p505.gpio_mode"/>
       <configSetting altId="p601.gpio_mode.gpio_mode_peripheral" configurationId="p601.gpio_mode"/>
       <configSetting altId="p602.gpio_mode.gpio_mode_peripheral" configurationId="p602.gpio_mode"/>
-      <configSetting altId="qspi0.qio0.p502" configurationId="qspi0.qio0" peripheral="QSPI0"/>
-      <configSetting altId="qspi0.qio1.p503" configurationId="qspi0.qio1" peripheral="QSPI0"/>
-      <configSetting altId="qspi0.qio2.p504" configurationId="qspi0.qio2" peripheral="QSPI0"/>
-      <configSetting altId="qspi0.qio3.p505" configurationId="qspi0.qio3" peripheral="QSPI0"/>
-      <configSetting altId="qspi0.qspclk.p500" configurationId="qspi0.qspclk" peripheral="QSPI0"/>
-      <configSetting altId="qspi0.qssl.p501" configurationId="qspi0.qssl" peripheral="QSPI0"/>
+      <configSetting altId="qspi0.qio0.p502" configurationId="qspi0.qio0" isUsedByDriver="true" peripheral="QSPI0"/>
+      <configSetting altId="qspi0.qio1.p503" configurationId="qspi0.qio1" isUsedByDriver="true" peripheral="QSPI0"/>
+      <configSetting altId="qspi0.qio2.p504" configurationId="qspi0.qio2" isUsedByDriver="true" peripheral="QSPI0"/>
+      <configSetting altId="qspi0.qio3.p505" configurationId="qspi0.qio3" isUsedByDriver="true" peripheral="QSPI0"/>
+      <configSetting altId="qspi0.qspclk.p500" configurationId="qspi0.qspclk" isUsedByDriver="true" peripheral="QSPI0"/>
+      <configSetting altId="qspi0.qssl.p501" configurationId="qspi0.qssl" isUsedByDriver="true" peripheral="QSPI0"/>
       <configSetting altId="sci4.rxd.p206" configurationId="sci4.rxd" peripheral="SCI4"/>
       <configSetting altId="sci4.txd.p207" configurationId="sci4.txd" peripheral="SCI4"/>
       <configSetting altId="sci9.rxd.p601" configurationId="sci9.rxd" isUsedByDriver="true" peripheral="SCI9"/>

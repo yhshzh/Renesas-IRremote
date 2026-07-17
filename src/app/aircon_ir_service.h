@@ -26,6 +26,16 @@ struct AirconStatus
     char mode[12];
     float degrees;
     char fanspeed[16];
+    char swingv[16];
+    char swingh[16];
+    bool quiet;
+    bool turbo;
+    bool econo;
+    bool light;
+    bool filter;
+    bool clean;
+    bool beep;
+    bool ifeel;
     char frame_protocol[24];
     uint16_t frame_bits;
     uint16_t frame_rawlen;
@@ -41,12 +51,16 @@ public:
     void start_learning();
     void stop_learning();
     bool is_learning() const;
+    void clear_profile();
     bool poll();
     bool apply_state_json(const char *json, char *error, size_t error_size);
+    bool restore_state_json(const char *json, char *error, size_t error_size);
+    void profile_json(char *out, size_t out_size) const;
     void state_json(char *out, size_t out_size, const char *kind) const;
     void status(AirconStatus *out) const;
 
 private:
+    bool parse_state_json(const char *json, stdAc::state_t *state, char *error, size_t error_size) const;
     bool decode_ac_state(const decode_results &results, stdAc::state_t *state);
     bool send_current_state(char *error, size_t error_size);
     void set_error(char *error, size_t error_size, const char *message) const;

@@ -19,6 +19,7 @@
 *.su
 *.elf
 *.map
+!/src/app/astra_ui_font.map
 *.srec
 *.hex
 *.bin
@@ -33,6 +34,9 @@
 # User-local dependency checkouts
 /third_party/*
 !/third_party/README.md
+
+# User-local board/network credentials
+/src/app/app_user_config.h
 
 # Python/local tooling environments
 /.venv/

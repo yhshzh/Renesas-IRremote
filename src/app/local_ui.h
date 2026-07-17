@@ -1,20 +1,44 @@
 #ifndef APP_LOCAL_UI_H_
 #define APP_LOCAL_UI_H_
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "app/aircon_ir_service.h"
-#include "app/button_panel.h"
 #include "app/esp_at_transport.h"
-#include "app/oled_display.h"
+#include "app/home_assistant_bridge.h"
 
 enum class LocalUiAction
 {
     None,
+    PowerToggle,
+    TempUp,
+    TempDown,
+    ModeNext,
+    FanNext,
+    SwingVNext,
+    SwingHNext,
+    TurboToggle,
+    QuietToggle,
+    EconoToggle,
+    LightToggle,
+    FilterToggle,
+    CleanToggle,
+    BeepToggle,
+    IFeelToggle,
     StartLearning,
     StopLearning,
+    SelectSlot1,
+    SelectSlot2,
+    SelectSlot3,
+    SelectSlot4,
+    SlotNext,
+    SlotPrevious,
+    ReloadSlot,
     ResetBle,
     ResetWifi,
+    ResetMqtt,
+    StartWifiProvisioning,
     BroadcastState,
 };
 
@@ -24,34 +48,16 @@ public:
     LocalUi();
 
     void begin();
+    void set_profile_slot(uint8_t active_slot, uint8_t slot_count);
+    void set_profile_slot_summary(uint8_t slot, bool valid, const char *protocol);
+    void set_home_assistant_status(const HomeAssistantStatus &status);
     LocalUiAction poll(const AirconIrService &ir, const EspAtTransport &transport);
     void notify(const char *message);
+    void diagnostics_json(char *out, size_t out_size) const;
 
 private:
-    enum class Screen
-    {
-        Home,
-        Menu,
-        Network,
-    };
-
-    LocalUiAction handle_event(ButtonEvent event, const AirconStatus &ir_status);
-    void render(const AirconStatus &ir_status, const TransportStatus &transport_status);
-    void render_home(const AirconStatus &ir_status, const TransportStatus &transport_status);
-    void render_menu(const AirconStatus &ir_status);
-    void render_network(const TransportStatus &transport_status);
-    const char *menu_label(uint8_t index, const AirconStatus &ir_status) const;
-    void draw_header(const char *title, const TransportStatus &transport_status);
-    void draw_footer(const char *text);
-
-    OledDisplay display_;
-    ButtonPanel buttons_;
-    Screen screen_;
-    uint8_t menu_index_;
-    uint32_t last_render_ms_;
-    uint32_t message_until_ms_;
-    char message_[24];
-    bool dirty_;
+    uint32_t last_frame_ms_;
+    bool started_;
 };
 
 #endif

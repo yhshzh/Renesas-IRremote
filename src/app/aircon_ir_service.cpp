@@ -208,6 +208,19 @@ bool AirconIrService::is_learning() const
     return learning_;
 }
 
+void AirconIrService::clear_profile()
+{
+    IRac::initState(&current_state_);
+    IRac::initState(&previous_state_);
+    current_state_valid_ = false;
+    previous_state_valid_ = false;
+    last_frame_.decode_type = UNKNOWN;
+    last_frame_.value = 0ULL;
+    last_frame_.bits = 0U;
+    last_frame_.rawlen = 0U;
+    last_frame_.overflow = false;
+}
+
 bool AirconIrService::poll()
 {
     if (!learning_)
@@ -242,32 +255,10 @@ bool AirconIrService::poll()
 bool AirconIrService::apply_state_json(const char *json, char *error, size_t error_size)
 {
     stdAc::state_t next_state = current_state_;
-    if (!current_state_valid_)
+    if (!parse_state_json(json, &next_state, error, error_size))
     {
-        IRac::initState(&next_state);
-    }
-
-    char protocol[40];
-    if (app_json_get_string(json, "protocol", protocol, sizeof(protocol)))
-    {
-        next_state.protocol = strToDecodeType(protocol);
-    }
-
-    if (UNKNOWN == next_state.protocol)
-    {
-        set_error(error, error_size, "no_protocol");
         return false;
     }
-
-    if (!IRac::isProtocolSupported(next_state.protocol))
-    {
-        set_error(error, error_size, "unsupported_protocol");
-        return false;
-    }
-
-    update_field_strings(json, &next_state);
-    update_field_numbers(json, &next_state);
-    update_field_bools(json, &next_state);
 
     const stdAc::state_t rollback_state = current_state_;
     const bool rollback_state_valid = current_state_valid_;
@@ -282,6 +273,69 @@ bool AirconIrService::apply_state_json(const char *json, char *error, size_t err
     }
 
     return true;
+}
+
+bool AirconIrService::restore_state_json(const char *json, char *error, size_t error_size)
+{
+    stdAc::state_t restored_state = current_state_;
+    if (!parse_state_json(json, &restored_state, error, error_size))
+    {
+        return false;
+    }
+
+    current_state_ = restored_state;
+    previous_state_ = restored_state;
+    current_state_valid_ = true;
+    previous_state_valid_ = true;
+    set_error(error, error_size, "");
+    return true;
+}
+
+void AirconIrService::profile_json(char *out, size_t out_size) const
+{
+    if ((NULL == out) || (0U == out_size))
+    {
+        return;
+    }
+
+    char degrees[16];
+    char sensor[16];
+    float1_text(current_state_.degrees, degrees, sizeof(degrees));
+    float1_text(current_state_.sensorTemperature, sensor, sizeof(sensor));
+
+    const String ac_protocol = typeToString(current_state_.protocol);
+    snprintf(out,
+             out_size,
+             "{\"kind\":\"ac_profile\",\"version\":1,\"valid\":%s,"
+             "\"protocol\":\"%s\",\"model\":%d,\"power\":%s,"
+             "\"mode\":\"%s\",\"degrees\":%s,\"celsius\":%s,"
+             "\"fanspeed\":\"%s\",\"swingv\":\"%s\",\"swingh\":\"%s\","
+             "\"quiet\":%s,\"turbo\":%s,\"econo\":%s,\"light\":%s,"
+             "\"filter\":%s,\"clean\":%s,\"beep\":%s,\"sleep\":%d,"
+             "\"clock\":%d,\"command\":%d,\"ifeel\":%s,"
+             "\"sensor_temperature\":%s}\n",
+             bool_text(current_state_valid_),
+             ac_protocol.c_str(),
+             static_cast<int>(current_state_.model),
+             bool_text(current_state_.power),
+             mode_name(current_state_.mode),
+             degrees,
+             bool_text(current_state_.celsius),
+             fan_name(current_state_.fanspeed),
+             swingv_name(current_state_.swingv),
+             swingh_name(current_state_.swingh),
+             bool_text(current_state_.quiet),
+             bool_text(current_state_.turbo),
+             bool_text(current_state_.econo),
+             bool_text(current_state_.light),
+             bool_text(current_state_.filter),
+             bool_text(current_state_.clean),
+             bool_text(current_state_.beep),
+             static_cast<int>(current_state_.sleep),
+             static_cast<int>(current_state_.clock),
+             static_cast<int>(current_state_.command),
+             bool_text(current_state_.iFeel),
+             sensor);
 }
 
 void AirconIrService::state_json(char *out, size_t out_size, const char *kind) const
@@ -358,10 +412,61 @@ void AirconIrService::status(AirconStatus *out) const
     snprintf(out->mode, sizeof(out->mode), "%s", mode_name(current_state_.mode));
     out->degrees = current_state_.degrees;
     snprintf(out->fanspeed, sizeof(out->fanspeed), "%s", fan_name(current_state_.fanspeed));
+    snprintf(out->swingv, sizeof(out->swingv), "%s", swingv_name(current_state_.swingv));
+    snprintf(out->swingh, sizeof(out->swingh), "%s", swingh_name(current_state_.swingh));
+    out->quiet = current_state_.quiet;
+    out->turbo = current_state_.turbo;
+    out->econo = current_state_.econo;
+    out->light = current_state_.light;
+    out->filter = current_state_.filter;
+    out->clean = current_state_.clean;
+    out->beep = current_state_.beep;
+    out->ifeel = current_state_.iFeel;
     snprintf(out->frame_protocol, sizeof(out->frame_protocol), "%s", typeToString(last_frame_.decode_type).c_str());
     out->frame_bits = last_frame_.bits;
     out->frame_rawlen = last_frame_.rawlen;
     out->frame_overflow = last_frame_.overflow;
+}
+
+bool AirconIrService::parse_state_json(const char *json,
+                                       stdAc::state_t *state,
+                                       char *error,
+                                       size_t error_size) const
+{
+    if ((NULL == json) || (NULL == state))
+    {
+        set_error(error, error_size, "bad_state_json");
+        return false;
+    }
+
+    if (!current_state_valid_)
+    {
+        IRac::initState(state);
+    }
+
+    char protocol[40];
+    if (app_json_get_string(json, "protocol", protocol, sizeof(protocol)))
+    {
+        state->protocol = strToDecodeType(protocol);
+    }
+
+    if (UNKNOWN == state->protocol)
+    {
+        set_error(error, error_size, "no_protocol");
+        return false;
+    }
+
+    if (!IRac::isProtocolSupported(state->protocol))
+    {
+        set_error(error, error_size, "unsupported_protocol");
+        return false;
+    }
+
+    update_field_strings(json, state);
+    update_field_numbers(json, state);
+    update_field_bools(json, state);
+    set_error(error, error_size, "");
+    return true;
 }
 
 bool AirconIrService::decode_ac_state(const decode_results &results, stdAc::state_t *state)

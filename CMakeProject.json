@@ -26,7 +26,8 @@
         "ra/fsp/inc",
         "ra/fsp/inc/api",
         "ra/fsp/inc/instances",
-        "ra/arm/CMSIS_6/CMSIS/Core/Include"
+        "ra/arm/CMSIS_6/CMSIS/Core/Include",
+        "ra_cfg/driver"
       ],
       "libraryPaths": [],
       "libraryNames": [],
@@ -58,7 +59,8 @@
         "ra/fsp/inc",
         "ra/fsp/inc/api",
         "ra/fsp/inc/instances",
-        "ra/arm/CMSIS_6/CMSIS/Core/Include"
+        "ra/arm/CMSIS_6/CMSIS/Core/Include",
+        "ra_cfg/driver"
       ],
       "libraryPaths": [],
       "libraryNames": [],

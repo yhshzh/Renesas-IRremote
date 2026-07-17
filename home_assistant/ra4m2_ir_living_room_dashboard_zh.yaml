@@ -1,0 +1,261 @@
+# 使用方法：
+# 1. 先让设备接入 MQTT，等待 Home Assistant 自动发现。
+# 2. 在 OLED Network 页或 MQTT topic 中找到 8 位小写 SHORT_ID，例如 1a2b3c4d。
+# 3. 将本文件中的 SHORT_ID 全部替换为该短 ID 后即可使用。
+# 4. 如果这块板已经用旧 discovery 注册过中文拼音实体 ID，先在 HA 中删除旧
+#    MQTT 设备/实体，或手动把实体 ID 改回 ra4m2_ir_SHORT_ID_ac1_* 规则。
+
+title: RA4M2 红外空调
+views:
+  - title: 空调遥控
+    path: ra4m2-ir-SHORT_ID
+    icon: mdi:air-conditioner
+    badges:
+      - entity: binary_sensor.ra4m2_ir_SHORT_ID_ac1_profile_valid
+        name: 已学习
+      - entity: binary_sensor.ra4m2_ir_SHORT_ID_ac1_mqtt_connected
+        name: MQTT
+      - entity: sensor.ra4m2_ir_SHORT_ID_ac1_wifi_ip
+        name: WiFi 地址
+    cards:
+      - type: thermostat
+        entity: climate.ra4m2_ir_SHORT_ID_ac1
+        name: 空调
+        features:
+          - type: climate-hvac-modes
+          - type: climate-fan-modes
+            style: dropdown
+          - type: climate-swing-modes
+            style: dropdown
+
+      - type: entities
+        title: 常用控制
+        show_header_toggle: false
+        entities:
+          - entity: climate.ra4m2_ir_SHORT_ID_ac1
+            name: 空调主体
+            icon: mdi:air-conditioner
+          - entity: select.ra4m2_ir_SHORT_ID_ac1_swingh
+            name: 左右扫风
+            icon: mdi:arrow-left-right
+          - entity: switch.ra4m2_ir_SHORT_ID_ac1_turbo
+            name: 强劲模式
+            icon: mdi:fan-speed-3
+          - entity: switch.ra4m2_ir_SHORT_ID_ac1_quiet
+            name: 静音模式
+            icon: mdi:volume-off
+          - entity: switch.ra4m2_ir_SHORT_ID_ac1_econo
+            name: 节能模式
+            icon: mdi:leaf
+
+      - type: grid
+        title: 高级模式
+        columns: 2
+        square: false
+        cards:
+          - type: tile
+            entity: switch.ra4m2_ir_SHORT_ID_ac1_light
+            name: 显示灯光
+            icon: mdi:lightbulb
+          - type: tile
+            entity: switch.ra4m2_ir_SHORT_ID_ac1_filter
+            name: 滤网
+            icon: mdi:air-filter
+          - type: tile
+            entity: switch.ra4m2_ir_SHORT_ID_ac1_clean
+            name: 自清洁
+            icon: mdi:spray-bottle
+          - type: tile
+            entity: switch.ra4m2_ir_SHORT_ID_ac1_beep
+            name: 蜂鸣提示
+            icon: mdi:volume-high
+          - type: tile
+            entity: switch.ra4m2_ir_SHORT_ID_ac1_ifeel
+            name: 体感模式
+            icon: mdi:account-heart
+
+      - type: entities
+        title: 学习与同步
+        show_header_toggle: false
+        entities:
+          - entity: switch.ra4m2_ir_SHORT_ID_ac1_learn
+            name: 学习红外
+            icon: mdi:remote
+          - entity: binary_sensor.ra4m2_ir_SHORT_ID_ac1_profile_valid
+            name: 已学习遥控器
+            icon: mdi:database-check
+          - entity: sensor.ra4m2_ir_SHORT_ID_ac1_protocol
+            name: 当前协议
+            icon: mdi:remote
+          - entity: sensor.ra4m2_ir_SHORT_ID_ac1_last_frame
+            name: 最后红外帧
+            icon: mdi:remote-tv
+
+      - type: entities
+        title: 槽位总览
+        show_header_toggle: false
+        entities:
+          - entity: select.ra4m2_ir_SHORT_ID_ac1_active_slot
+            name: 当前槽位
+            icon: mdi:database-marker
+          - entity: sensor.ra4m2_ir_SHORT_ID_ac1_slot_count
+            name: 槽位数量
+            icon: mdi:counter
+          - entity: binary_sensor.ra4m2_ir_SHORT_ID_ac1_slot_learning
+            name: 槽位学习中
+            icon: mdi:database-clock
+
+      - type: grid
+        title: 槽位
+        columns: 2
+        square: false
+        cards:
+          - type: vertical-stack
+            cards:
+              - type: entity
+                entity: sensor.ra4m2_ir_SHORT_ID_ac1_slot_1_protocol
+                name: 槽位1
+                icon: mdi:numeric-1-box
+              - type: horizontal-stack
+                cards:
+                  - type: button
+                    name: 切换
+                    icon: mdi:database-marker
+                    tap_action:
+                      action: call-service
+                      service: select.select_option
+                      target:
+                        entity_id: select.ra4m2_ir_SHORT_ID_ac1_active_slot
+                      data:
+                        option: 槽位1
+                  - type: button
+                    entity: button.ra4m2_ir_SHORT_ID_ac1_learn_slot_1
+                    name: 学习
+                    icon: mdi:database-import
+                    tap_action:
+                      action: call-service
+                      service: button.press
+                      target:
+                        entity_id: button.ra4m2_ir_SHORT_ID_ac1_learn_slot_1
+          - type: vertical-stack
+            cards:
+              - type: entity
+                entity: sensor.ra4m2_ir_SHORT_ID_ac1_slot_2_protocol
+                name: 槽位2
+                icon: mdi:numeric-2-box
+              - type: horizontal-stack
+                cards:
+                  - type: button
+                    name: 切换
+                    icon: mdi:database-marker
+                    tap_action:
+                      action: call-service
+                      service: select.select_option
+                      target:
+                        entity_id: select.ra4m2_ir_SHORT_ID_ac1_active_slot
+                      data:
+                        option: 槽位2
+                  - type: button
+                    entity: button.ra4m2_ir_SHORT_ID_ac1_learn_slot_2
+                    name: 学习
+                    icon: mdi:database-import
+                    tap_action:
+                      action: call-service
+                      service: button.press
+                      target:
+                        entity_id: button.ra4m2_ir_SHORT_ID_ac1_learn_slot_2
+          - type: vertical-stack
+            cards:
+              - type: entity
+                entity: sensor.ra4m2_ir_SHORT_ID_ac1_slot_3_protocol
+                name: 槽位3
+                icon: mdi:numeric-3-box
+              - type: horizontal-stack
+                cards:
+                  - type: button
+                    name: 切换
+                    icon: mdi:database-marker
+                    tap_action:
+                      action: call-service
+                      service: select.select_option
+                      target:
+                        entity_id: select.ra4m2_ir_SHORT_ID_ac1_active_slot
+                      data:
+                        option: 槽位3
+                  - type: button
+                    entity: button.ra4m2_ir_SHORT_ID_ac1_learn_slot_3
+                    name: 学习
+                    icon: mdi:database-import
+                    tap_action:
+                      action: call-service
+                      service: button.press
+                      target:
+                        entity_id: button.ra4m2_ir_SHORT_ID_ac1_learn_slot_3
+          - type: vertical-stack
+            cards:
+              - type: entity
+                entity: sensor.ra4m2_ir_SHORT_ID_ac1_slot_4_protocol
+                name: 槽位4
+                icon: mdi:numeric-4-box
+              - type: horizontal-stack
+                cards:
+                  - type: button
+                    name: 切换
+                    icon: mdi:database-marker
+                    tap_action:
+                      action: call-service
+                      service: select.select_option
+                      target:
+                        entity_id: select.ra4m2_ir_SHORT_ID_ac1_active_slot
+                      data:
+                        option: 槽位4
+                  - type: button
+                    entity: button.ra4m2_ir_SHORT_ID_ac1_learn_slot_4
+                    name: 学习
+                    icon: mdi:database-import
+                    tap_action:
+                      action: call-service
+                      service: button.press
+                      target:
+                        entity_id: button.ra4m2_ir_SHORT_ID_ac1_learn_slot_4
+
+      - type: horizontal-stack
+        cards:
+          - type: button
+            entity: button.ra4m2_ir_SHORT_ID_ac1_sync
+            name: 同步状态
+            icon: mdi:sync
+            tap_action:
+              action: call-service
+              service: button.press
+              target:
+                entity_id: button.ra4m2_ir_SHORT_ID_ac1_sync
+          - type: button
+            entity: button.ra4m2_ir_SHORT_ID_ac1_wifi_reset
+            name: 重连 WiFi
+            icon: mdi:wifi-sync
+            tap_action:
+              action: call-service
+              service: button.press
+              target:
+                entity_id: button.ra4m2_ir_SHORT_ID_ac1_wifi_reset
+          - type: button
+            entity: button.ra4m2_ir_SHORT_ID_ac1_ble_reset
+            name: 重启配网
+            icon: mdi:bluetooth-connect
+            tap_action:
+              action: call-service
+              service: button.press
+              target:
+                entity_id: button.ra4m2_ir_SHORT_ID_ac1_ble_reset
+
+      - type: entities
+        title: 网络诊断
+        show_header_toggle: false
+        entities:
+          - entity: binary_sensor.ra4m2_ir_SHORT_ID_ac1_mqtt_connected
+            name: MQTT 已连接
+            icon: mdi:lan-connect
+          - entity: sensor.ra4m2_ir_SHORT_ID_ac1_wifi_ip
+            name: WiFi 地址
+            icon: mdi:ip-network
