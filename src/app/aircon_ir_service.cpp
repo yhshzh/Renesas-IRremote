@@ -361,17 +361,26 @@ bool AirconIrService::poll()
             }
         }
         command_capture_valid_ = protocol_valid || (command_raw_length_ > 0U);
+        if (!command_capture_valid_)
+        {
+            clear_command_capture();
+            receiver_.resume();
+            return false;
+        }
     }
     else
     {
         stdAc::state_t decoded_state;
-        if (decode_ac_state(results_, &decoded_state))
+        if (!decode_ac_state(results_, &decoded_state))
         {
-            current_state_ = decoded_state;
-            previous_state_ = decoded_state;
-            current_state_valid_ = true;
-            previous_state_valid_ = true;
+            receiver_.resume();
+            return false;
         }
+
+        current_state_ = decoded_state;
+        previous_state_ = decoded_state;
+        current_state_valid_ = true;
+        previous_state_valid_ = true;
     }
 
     stop_learning();

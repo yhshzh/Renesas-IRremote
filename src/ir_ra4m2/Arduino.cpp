@@ -6,12 +6,9 @@
 namespace
 {
 bool g_dwt_started = false;
-uint32_t g_last_cycle_count = 0U;
-uint32_t g_micros_cycle_remainder = 0U;
+uint32_t g_millis_last_cycle_count = 0U;
 uint32_t g_millis_cycle_remainder = 0U;
-uint32_t g_micros_count = 0U;
 uint32_t g_millis_count = 0U;
-uint32_t g_cycles_per_usec = 1U;
 uint32_t g_cycles_per_msec = 1U;
 
 void start_cycle_counter()
@@ -25,50 +22,10 @@ void start_cycle_counter()
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
     DWT->CYCCNT = 0;
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
-    g_last_cycle_count = DWT->CYCCNT;
-    g_cycles_per_usec = std::max(SystemCoreClock / 1000000UL, 1UL);
+    g_millis_last_cycle_count = DWT->CYCCNT;
     g_cycles_per_msec = std::max(SystemCoreClock / 1000UL, 1UL);
 #endif
     g_dwt_started = true;
-}
-
-void update_time_counters()
-{
-#if (__CORTEX_M >= 3)
-    const uint32_t current_cycles = DWT->CYCCNT;
-    const uint32_t elapsed_cycles = current_cycles - g_last_cycle_count;
-    g_last_cycle_count = current_cycles;
-
-    g_micros_count += elapsed_cycles / g_cycles_per_usec;
-    g_micros_cycle_remainder += elapsed_cycles % g_cycles_per_usec;
-    if (g_micros_cycle_remainder >= g_cycles_per_usec)
-    {
-        g_micros_cycle_remainder -= g_cycles_per_usec;
-        g_micros_count++;
-    }
-
-    g_millis_count += elapsed_cycles / g_cycles_per_msec;
-    g_millis_cycle_remainder += elapsed_cycles % g_cycles_per_msec;
-    if (g_millis_cycle_remainder >= g_cycles_per_msec)
-    {
-        g_millis_cycle_remainder -= g_cycles_per_msec;
-        g_millis_count++;
-    }
-#endif
-}
-
-uint32_t time_counter(bool milliseconds)
-{
-    const uint32_t primask = __get_PRIMASK();
-    __disable_irq();
-    start_cycle_counter();
-    update_time_counters();
-    const uint32_t value = milliseconds ? g_millis_count : g_micros_count;
-    if (0U == primask)
-    {
-        __enable_irq();
-    }
-    return value;
 }
 
 bsp_io_port_pin_t to_fsp_pin(uint16_t pin)
@@ -146,8 +103,11 @@ int digitalRead(uint16_t pin)
 
 uint32_t micros(void)
 {
+    start_cycle_counter();
+
 #if (__CORTEX_M >= 3)
-    return time_counter(false);
+    const uint32_t cycles_per_usec = std::max(SystemCoreClock / 1000000UL, 1UL);
+    return DWT->CYCCNT / cycles_per_usec;
 #else
     return 0;
 #endif
@@ -155,8 +115,21 @@ uint32_t micros(void)
 
 uint32_t millis(void)
 {
+    start_cycle_counter();
+
 #if (__CORTEX_M >= 3)
-    return time_counter(true);
+    const uint32_t current_cycles = DWT->CYCCNT;
+    const uint32_t elapsed_cycles = current_cycles - g_millis_last_cycle_count;
+    g_millis_last_cycle_count = current_cycles;
+
+    g_millis_count += elapsed_cycles / g_cycles_per_msec;
+    g_millis_cycle_remainder += elapsed_cycles % g_cycles_per_msec;
+    if (g_millis_cycle_remainder >= g_cycles_per_msec)
+    {
+        g_millis_cycle_remainder -= g_cycles_per_msec;
+        g_millis_count++;
+    }
+    return g_millis_count;
 #else
     return 0;
 #endif

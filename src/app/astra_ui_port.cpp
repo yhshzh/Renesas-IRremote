@@ -15,15 +15,12 @@ extern "C" const uint8_t u8g2_font_ra4m2_cn[];
 namespace
 {
 constexpr uint32_t kSpiTimeoutMs = 50U;
-constexpr uint32_t kSpiPollDelayUs = 10U;
-constexpr uint32_t kSpiPollLimit = (kSpiTimeoutMs * 1000U) / kSpiPollDelayUs;
 constexpr uint32_t kDebounceMs = 12U;
 constexpr uint32_t kLongPressMs = 420U;
 constexpr uint32_t kNavigationRepeatMs = 150U;
 
 volatile bool g_spi_done = false;
 volatile bool g_spi_error = false;
-volatile bool g_spi_recovery_required = false;
 uint32_t g_init_count = 0U;
 uint32_t g_spi_write_count = 0U;
 uint32_t g_spi_error_count = 0U;
@@ -217,30 +214,24 @@ bool spi_write(const uint8_t *data, size_t length)
     {
         g_spi_error_count++;
         g_last_spi_error = static_cast<uint32_t>(err);
-        g_spi_recovery_required = true;
         return false;
     }
 
-    uint32_t polls = 0U;
-    while (!g_spi_done && (polls < kSpiPollLimit))
+    const uint32_t start = millis();
+    while (!g_spi_done)
     {
-        R_BSP_SoftwareDelay(kSpiPollDelayUs, BSP_DELAY_UNITS_MICROSECONDS);
-        polls++;
-    }
-
-    if (!g_spi_done)
-    {
-        g_spi_timeout_count++;
-        g_last_spi_error = 0xFFFFFFFFUL;
-        g_spi_recovery_required = true;
-        return false;
+        if ((millis() - start) > kSpiTimeoutMs)
+        {
+            g_spi_timeout_count++;
+            g_last_spi_error = 0xFFFFFFFFUL;
+            return false;
+        }
     }
 
     if (g_spi_error)
     {
         g_spi_error_count++;
         g_last_spi_error = 0xFFFFFFFEUL;
-        g_spi_recovery_required = true;
     }
     return !g_spi_error;
 }
@@ -264,7 +255,6 @@ public:
     {
         g_init_count++;
         ready_ = false;
-        g_spi_recovery_required = false;
         g_pending_events = 0U;
         config.screenWeight = APP_OLED_WIDTH;
         config.screenHeight = APP_OLED_HEIGHT;
@@ -342,41 +332,10 @@ public:
 
     void _canvasUpdate() override
     {
-        if (!ready_)
+        if (ready_)
         {
-            return;
+            u8g2_SendBuffer(&canvas_);
         }
-
-        if (g_spi_recovery_required)
-        {
-            (void) APP_OLED_SPI_INSTANCE.p_api->close(APP_OLED_SPI_INSTANCE.p_ctrl);
-            spi_open_ = false;
-            R_BSP_SoftwareDelay(1U, BSP_DELAY_UNITS_MILLISECONDS);
-            const fsp_err_t err = APP_OLED_SPI_INSTANCE.p_api->open(APP_OLED_SPI_INSTANCE.p_ctrl,
-                                                                    APP_OLED_SPI_INSTANCE.p_cfg);
-            if ((FSP_SUCCESS != err) && (FSP_ERR_ALREADY_OPEN != err))
-            {
-                g_last_spi_error = static_cast<uint32_t>(err);
-                return;
-            }
-            spi_open_ = true;
-            g_spi_done = false;
-            g_spi_error = false;
-            g_spi_recovery_required = false;
-
-            pin_write(APP_OLED_RESET_PIN, BSP_IO_LEVEL_LOW);
-            R_BSP_SoftwareDelay(2U, BSP_DELAY_UNITS_MILLISECONDS);
-            pin_write(APP_OLED_RESET_PIN, BSP_IO_LEVEL_HIGH);
-            R_BSP_SoftwareDelay(5U, BSP_DELAY_UNITS_MILLISECONDS);
-            u8g2_InitDisplay(&canvas_);
-            u8g2_SetPowerSave(&canvas_, 0U);
-            if (g_spi_recovery_required)
-            {
-                return;
-            }
-        }
-
-        u8g2_SendBuffer(&canvas_);
     }
 
     void _canvasClear() override

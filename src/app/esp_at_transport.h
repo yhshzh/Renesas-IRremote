@@ -49,6 +49,7 @@ public:
     void begin();
     void set_idle_callback(IdleCallback callback, void *context);
     void cancel_active_wait();
+    void resume_waits();
     bool poll(TransportPacket *packet);
     void send(const TransportLink &link, const char *payload);
     void broadcast(const char *payload);

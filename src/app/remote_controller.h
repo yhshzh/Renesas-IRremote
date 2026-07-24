@@ -20,9 +20,14 @@ public:
     void poll();
 
 private:
+    static constexpr uint8_t kDeferredUiActionCapacity = 16U;
+
     static void transport_idle_callback(void *context);
 
     void service_ui_during_transport_wait();
+    bool enqueue_ui_action(LocalUiAction action);
+    LocalUiAction dequeue_ui_action();
+    bool active_slot_is_generic() const;
     void handle_packet(const TransportPacket &packet);
     bool handle_ha_generic_packet(const TransportPacket &packet);
     bool handle_ha_slot_packet(const TransportPacket &packet);
@@ -74,7 +79,10 @@ private:
     bool last_ha_learning_;
     bool ha_slot_state_dirty_;
     bool ha_generic_state_dirty_;
-    LocalUiAction deferred_ui_action_;
+    LocalUiAction deferred_ui_actions_[kDeferredUiActionCapacity];
+    uint8_t deferred_ui_action_head_;
+    uint8_t deferred_ui_action_tail_;
+    uint8_t deferred_ui_action_count_;
 };
 
 #endif

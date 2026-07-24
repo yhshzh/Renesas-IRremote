@@ -212,6 +212,11 @@ void EspAtTransport::cancel_active_wait()
     wait_cancel_requested_ = true;
 }
 
+void EspAtTransport::resume_waits()
+{
+    wait_cancel_requested_ = false;
+}
+
 void EspAtTransport::begin()
 {
     uart_.begin(APP_TRANSPORT_UART_BAUD);
@@ -521,6 +526,11 @@ bool EspAtTransport::mqtt_publish(const char *topic, const char *payload, bool r
     {
         return false;
     }
+    if (wait_cancel_requested_)
+    {
+        copy_text(last_at_result_, sizeof(last_at_result_), "cancelled");
+        return false;
+    }
 
     char topic_escaped[180];
     char command[260];
@@ -538,6 +548,10 @@ bool EspAtTransport::mqtt_publish(const char *topic, const char *payload, bool r
 
     if (!wait_for_prompt(1000U))
     {
+        if (0 == strcmp(last_at_result_, "cancelled"))
+        {
+            return false;
+        }
         copy_text(last_at_result_, sizeof(last_at_result_), "no_prompt");
         record_at_error(command);
         return false;
@@ -547,7 +561,10 @@ bool EspAtTransport::mqtt_publish(const char *topic, const char *payload, bool r
     uart_.flush_tx();
     if (!wait_for_at_result(5000U))
     {
-        record_at_error(command);
+        if (0 != strcmp(last_at_result_, "cancelled"))
+        {
+            record_at_error(command);
+        }
         return false;
     }
 
@@ -682,7 +699,7 @@ int EspAtTransport::ble_notify_char_index() const
 
 void EspAtTransport::send_at(const char *command)
 {
-    if (NULL == command)
+    if ((NULL == command) || wait_cancel_requested_)
     {
         return;
     }
@@ -699,12 +716,17 @@ bool EspAtTransport::send_at_wait(const char *command, uint32_t timeout_ms, bool
     {
         return false;
     }
+    if (wait_cancel_requested_)
+    {
+        copy_text(last_at_result_, sizeof(last_at_result_), "cancelled");
+        return false;
+    }
 
     uart_.write(command);
     uart_.write("\r\n");
     uart_.flush_tx();
     const bool ok = wait_for_at_result(timeout_ms);
-    if (!ok && record_error)
+    if (!ok && record_error && (0 != strcmp(last_at_result_, "cancelled")))
     {
         record_at_error(command);
     }
@@ -713,7 +735,12 @@ bool EspAtTransport::send_at_wait(const char *command, uint32_t timeout_ms, bool
 
 bool EspAtTransport::wait_for_at_result(uint32_t timeout_ms)
 {
-    wait_cancel_requested_ = false;
+    if (wait_cancel_requested_)
+    {
+        copy_text(last_at_result_, sizeof(last_at_result_), "cancelled");
+        return false;
+    }
+
     const uint32_t start = millis();
     char response[128];
     size_t response_len = 0U;
@@ -726,7 +753,6 @@ bool EspAtTransport::wait_for_at_result(uint32_t timeout_ms)
             service_idle();
             if (wait_cancel_requested_)
             {
-                wait_cancel_requested_ = false;
                 copy_text(last_at_result_, sizeof(last_at_result_), "cancelled");
                 return false;
             }
@@ -775,7 +801,6 @@ bool EspAtTransport::wait_for_at_result(uint32_t timeout_ms)
             service_idle();
             if (wait_cancel_requested_)
             {
-                wait_cancel_requested_ = false;
                 copy_text(last_at_result_, sizeof(last_at_result_), "cancelled");
                 return false;
             }
@@ -798,7 +823,12 @@ bool EspAtTransport::wait_for_at_result(uint32_t timeout_ms)
 
 bool EspAtTransport::wait_for_prompt(uint32_t timeout_ms)
 {
-    wait_cancel_requested_ = false;
+    if (wait_cancel_requested_)
+    {
+        copy_text(last_at_result_, sizeof(last_at_result_), "cancelled");
+        return false;
+    }
+
     const uint32_t start = millis();
     uint8_t value = 0U;
 
@@ -826,7 +856,7 @@ bool EspAtTransport::wait_for_prompt(uint32_t timeout_ms)
             service_idle();
             if (wait_cancel_requested_)
             {
-                wait_cancel_requested_ = false;
+                copy_text(last_at_result_, sizeof(last_at_result_), "cancelled");
                 return false;
             }
         }
@@ -837,7 +867,7 @@ bool EspAtTransport::wait_for_prompt(uint32_t timeout_ms)
 
 void EspAtTransport::send_data_command(const char *command, const char *payload)
 {
-    if ((NULL == command) || (NULL == payload))
+    if ((NULL == command) || (NULL == payload) || wait_cancel_requested_)
     {
         return;
     }
@@ -854,6 +884,10 @@ void EspAtTransport::send_data_command(const char *command, const char *payload)
     }
     else
     {
+        if (0 == strcmp(last_at_result_, "cancelled"))
+        {
+            return;
+        }
         copy_text(last_at_result_, sizeof(last_at_result_), "no_prompt");
         record_at_error(command);
     }

@@ -145,7 +145,10 @@ RemoteController::RemoteController() :
     last_ha_learning_(false),
     ha_slot_state_dirty_(true),
     ha_generic_state_dirty_(true),
-    deferred_ui_action_(LocalUiAction::None)
+    deferred_ui_actions_(),
+    deferred_ui_action_head_(0U),
+    deferred_ui_action_tail_(0U),
+    deferred_ui_action_count_(0U)
 {
 }
 
@@ -163,11 +166,48 @@ void RemoteController::service_ui_during_transport_wait()
 {
     update_local_ui_context();
     const LocalUiAction action = ui_.poll(ir_, transport_);
-    if ((LocalUiAction::None != action) && (LocalUiAction::None == deferred_ui_action_))
+    if (LocalUiAction::None != action)
     {
-        deferred_ui_action_ = action;
+        (void) enqueue_ui_action(action);
         transport_.cancel_active_wait();
     }
+}
+
+bool RemoteController::enqueue_ui_action(LocalUiAction action)
+{
+    if (LocalUiAction::None == action)
+    {
+        return true;
+    }
+    if (deferred_ui_action_count_ >= kDeferredUiActionCapacity)
+    {
+        return false;
+    }
+
+    deferred_ui_actions_[deferred_ui_action_tail_] = action;
+    deferred_ui_action_tail_ = static_cast<uint8_t>((deferred_ui_action_tail_ + 1U) %
+                                                    kDeferredUiActionCapacity);
+    deferred_ui_action_count_++;
+    return true;
+}
+
+LocalUiAction RemoteController::dequeue_ui_action()
+{
+    if (0U == deferred_ui_action_count_)
+    {
+        return LocalUiAction::None;
+    }
+
+    const LocalUiAction action = deferred_ui_actions_[deferred_ui_action_head_];
+    deferred_ui_action_head_ = static_cast<uint8_t>((deferred_ui_action_head_ + 1U) %
+                                                    kDeferredUiActionCapacity);
+    deferred_ui_action_count_--;
+    return action;
+}
+
+bool RemoteController::active_slot_is_generic() const
+{
+    return (active_slot_ < APP_PROFILE_SLOT_COUNT) && slot_generic_[active_slot_];
 }
 
 void RemoteController::begin()
@@ -194,28 +234,14 @@ void RemoteController::begin()
 
 void RemoteController::poll()
 {
-    // The packet contains 896 bytes of topic/payload storage.  It is reused by
-    // the single-threaded controller and does not need to consume call stack.
-    static TransportPacket packet;
-    while (transport_.poll(&packet))
+    transport_.resume_waits();
+    update_local_ui_context();
+    const LocalUiAction immediate_action = ui_.poll(ir_, transport_);
+    (void) enqueue_ui_action(immediate_action);
+    const LocalUiAction action = dequeue_ui_action();
+    if (LocalUiAction::None != action)
     {
-        bool profile_changed = false;
-        if (handle_ha_generic_packet(packet))
-        {
-            ha_generic_state_dirty_ = true;
-        }
-        else if (handle_ha_slot_packet(packet))
-        {
-            ha_slot_state_dirty_ = true;
-        }
-        else if (!ha_.handle_packet(packet, transport_, ir_, &profile_changed))
-        {
-            handle_packet(packet);
-        }
-        else if (profile_changed)
-        {
-            save_profile_to_flash();
-        }
+        handle_local_action(action);
     }
 
     const bool generic_was_learning = generic_.is_learning();
@@ -239,13 +265,44 @@ void RemoteController::poll()
         }
         else
         {
+            save_profile_to_flash();
+            ui_.notify("学习成功");
             char payload[1100];
             make_state_json(payload, sizeof(payload), "ir_rx");
             transport_.broadcast(payload);
-            save_profile_to_flash();
             ha_.publish_profile(transport_, ir_);
             ha_.publish_state(transport_, ir_);
             ha_slot_state_dirty_ = true;
+        }
+    }
+
+    if (ir_.is_learning())
+    {
+        update_local_ui_context();
+        return;
+    }
+
+    // The packet contains 896 bytes of topic/payload storage.  It is reused by
+    // the single-threaded controller and does not need to consume call stack.
+    static TransportPacket packet;
+    while (transport_.poll(&packet))
+    {
+        bool profile_changed = false;
+        if (handle_ha_generic_packet(packet))
+        {
+            ha_generic_state_dirty_ = true;
+        }
+        else if (handle_ha_slot_packet(packet))
+        {
+            ha_slot_state_dirty_ = true;
+        }
+        else if (!ha_.handle_packet(packet, transport_, ir_, &profile_changed))
+        {
+            handle_packet(packet);
+        }
+        else if (profile_changed)
+        {
+            save_profile_to_flash();
         }
     }
 
@@ -277,21 +334,6 @@ void RemoteController::poll()
     publish_ha_generic_state_if_needed(false);
 
     update_local_ui_context();
-    LocalUiAction action = deferred_ui_action_;
-    deferred_ui_action_ = LocalUiAction::None;
-    const LocalUiAction immediate_action = ui_.poll(ir_, transport_);
-    if (LocalUiAction::None == action)
-    {
-        action = immediate_action;
-    }
-    else if (LocalUiAction::None != immediate_action)
-    {
-        deferred_ui_action_ = immediate_action;
-    }
-    if (LocalUiAction::None != action)
-    {
-        handle_local_action(action);
-    }
 }
 
 void RemoteController::handle_packet(const TransportPacket &packet)
@@ -818,9 +860,20 @@ void RemoteController::handle_local_action(LocalUiAction action)
             break;
         }
         case LocalUiAction::GenericTypeNext:
-            generic_.cycle_type(profile_store_);
-            (void) save_generic_to_active_slot();
-            ui_.notify("设备类型已切换");
+            if (active_slot_is_generic())
+            {
+                generic_.cycle_type(profile_store_);
+                (void) save_generic_to_active_slot();
+                ui_.notify("设备类型已切换");
+            }
+            else if (save_generic_to_active_slot())
+            {
+                ui_.notify("设备槽位已创建");
+            }
+            else
+            {
+                ui_.notify("设备槽位创建失败");
+            }
             ha_generic_state_dirty_ = true;
             broadcast_state("state");
             break;
@@ -963,8 +1016,7 @@ void RemoteController::handle_local_action(LocalUiAction action)
             }
             ir_.start_learning();
             ui_.notify("LEARN START");
-            broadcast_ack("learn_started");
-            ha_.publish_state(transport_, ir_);
+            ha_slot_state_dirty_ = true;
             break;
         case LocalUiAction::StopLearning:
             if (!ir_.is_learning())
@@ -973,9 +1025,7 @@ void RemoteController::handle_local_action(LocalUiAction action)
             }
             ir_.stop_learning();
             ui_.notify("LEARN STOP");
-            broadcast_ack("learn_stopped");
-            broadcast_state("state");
-            ha_.publish_state(transport_, ir_);
+            ha_slot_state_dirty_ = true;
             break;
         case LocalUiAction::SelectSlot1:
             select_profile_slot(0U);
@@ -1068,6 +1118,12 @@ void RemoteController::handle_generic_action(GenericIrCommand command)
 
 bool RemoteController::start_generic_learning(GenericIrCommand command)
 {
+    if (!active_slot_is_generic())
+    {
+        ui_.notify("请先设置设备类型");
+        return false;
+    }
+
     if (ir_.is_learning())
     {
         if (generic_.is_learning())
@@ -1080,7 +1136,7 @@ bool RemoteController::start_generic_learning(GenericIrCommand command)
         }
     }
 
-    if (!save_generic_to_active_slot() || !generic_.start_learning(command, ir_))
+    if (!generic_.start_learning(command, ir_))
     {
         ui_.notify("学习启动失败");
         return false;
@@ -1094,7 +1150,6 @@ bool RemoteController::start_generic_learning(GenericIrCommand command)
              ('\0' != button_name[0]) ? button_name : GenericIrDeviceService::command_label(command));
     ui_.notify(notice);
     ha_generic_state_dirty_ = true;
-    broadcast_state("device_learning");
     return true;
 }
 
@@ -1369,20 +1424,6 @@ void RemoteController::start_learning_on_slot(uint8_t slot)
         select_profile_slot(slot);
     }
 
-    if (slot_generic_[slot])
-    {
-        GenericIrCommand command;
-        if (generic_.next_unlearned(&command))
-        {
-            (void) start_generic_learning(command);
-        }
-        else
-        {
-            ui_.notify("按键已满");
-        }
-        return;
-    }
-
     ir_.start_learning();
     ui_.notify("LEARN SLOT");
     broadcast_ack("learn_started");
@@ -1497,8 +1538,6 @@ bool RemoteController::save_generic_to_active_slot()
     snprintf(slot_protocols_[active_slot_], sizeof(slot_protocols_[active_slot_]), "%s", summary);
     ha_slot_state_dirty_ = true;
     ha_generic_state_dirty_ = true;
-    ha_.publish_profile(transport_, ir_);
-    ha_.publish_state(transport_, ir_);
     return true;
 }
 

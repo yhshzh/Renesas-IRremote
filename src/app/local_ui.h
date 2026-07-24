@@ -100,6 +100,7 @@ public:
     void diagnostics_json(char *out, size_t out_size) const;
 
 private:
+    uint32_t last_button_poll_ms_;
     uint32_t last_frame_ms_;
     bool started_;
 };

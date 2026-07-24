@@ -17,20 +17,15 @@
 
 namespace
 {
-// A 128x64 OLED does not benefit from a 125 Hz full-buffer refresh.  Keeping
-// the UI near 30 FPS leaves enough main-loop time for UART/MQTT and avoids
-// continuously exercising the asynchronous SPI path.
-constexpr uint32_t kUiFrameMs = 50U;
+constexpr uint32_t kButtonPollMs = 2U;
+constexpr uint32_t kUiFrameMs = 16U;
 constexpr uint32_t kNoticeMs = 1400U;
 constexpr uint8_t kDefaultSlotCount = 4U;
 constexpr uint8_t kIconWidth = 30U;
 constexpr uint8_t kIconHeight = 30U;
 constexpr uint8_t kIconStride = (kIconWidth + 7U) / 8U;
 constexpr float kControlOptionAnimationSpeed = 88.0f;
-// Astra's easing formula requires speeds below 100. Values at or above 100
-// make the selector move away from its target instead of converging on it.
-constexpr float kSelectorAnimationSpeed = 98.0f;
-constexpr float kSlotPageAnimationSpeed = 98.0f;
+constexpr float kSlotPageAnimationSpeed = 84.0f;
 
 AirconStatus g_air_status;
 TransportStatus g_transport_status;
@@ -41,6 +36,7 @@ uint8_t g_active_slot = 0U;
 uint8_t g_slot_count = kDefaultSlotCount;
 uint32_t g_notice_until_ms = 0U;
 char g_notice_text[48] = {};
+bool g_render_requested = true;
 bool g_pages_built = false;
 bool g_control_option_animation_ready = false;
 float g_control_option_box_x = 14.0f;
@@ -200,7 +196,10 @@ bool is_back_item(const astra::Menu *item)
 
 void set_pending_action(LocalUiAction action)
 {
-    g_pending_action = action;
+    if ((LocalUiAction::None != action) && (LocalUiAction::None == g_pending_action))
+    {
+        g_pending_action = action;
+    }
 }
 
 void set_title(astra::Menu &item, const char *format, ...)
@@ -578,10 +577,10 @@ void build_pages()
     astra::getUIConfig().logoCopyRightFont = astra_ui_port_main_font();
     astra::getUIConfig().listAnimationSpeed = 96.0f;
     astra::getUIConfig().tileAnimationSpeed = 96.0f;
-    astra::getUIConfig().selectorXAnimationSpeed = kSelectorAnimationSpeed;
-    astra::getUIConfig().selectorYAnimationSpeed = kSelectorAnimationSpeed;
-    astra::getUIConfig().selectorWidthAnimationSpeed = kSelectorAnimationSpeed;
-    astra::getUIConfig().selectorHeightAnimationSpeed = kSelectorAnimationSpeed;
+    astra::getUIConfig().selectorXAnimationSpeed = 92.0f;
+    astra::getUIConfig().selectorYAnimationSpeed = 92.0f;
+    astra::getUIConfig().selectorWidthAnimationSpeed = 92.0f;
+    astra::getUIConfig().selectorHeightAnimationSpeed = 92.0f;
     astra::getUIConfig().cameraAnimationSpeed = 90.0f;
 
     g_control_page.pic = make_aircon_icon();
@@ -896,14 +895,7 @@ void confirm_slot_page()
 
     if (g_slot_confirm_ready && (g_slot_confirm_index == selected_slot))
     {
-        if (g_slot_summaries[selected_slot].generic)
-        {
-            set_pending_action(LocalUiAction::GenericLearnNew);
-        }
-        else
-        {
-            set_pending_action(g_air_status.learning ? LocalUiAction::StopLearning : LocalUiAction::StartLearning);
-        }
+        set_pending_action(g_air_status.learning ? LocalUiAction::StopLearning : LocalUiAction::StartLearning);
         reset_slot_confirm();
         return;
     }
@@ -950,10 +942,9 @@ void confirm_selected()
 
 void process_buttons()
 {
-    astra_ui_port_poll_buttons();
-
     if (astra_ui_port_take_event(AstraUiButtonEvent::Next))
     {
+        g_render_requested = true;
         g_selector.goNext();
         if (g_current_page == &g_slot_page)
         {
@@ -962,6 +953,7 @@ void process_buttons()
     }
     if (astra_ui_port_take_event(AstraUiButtonEvent::Previous))
     {
+        g_render_requested = true;
         g_selector.goPreview();
         if (g_current_page == &g_slot_page)
         {
@@ -970,10 +962,13 @@ void process_buttons()
     }
     if (astra_ui_port_take_event(AstraUiButtonEvent::Confirm))
     {
+        g_render_requested = true;
         confirm_selected();
+        return;
     }
     if (astra_ui_port_take_event(AstraUiButtonEvent::Back))
     {
+        g_render_requested = true;
         astra::Menu *selected = ((NULL != g_current_page) && (g_current_page->getItemNum() > 0U)) ?
                                 g_current_page->getNextMenu() : NULL;
         const LocalUiAction learning_action = (g_current_page == &g_device_page) ?
@@ -1197,7 +1192,7 @@ const char *slot_badge_text(uint8_t slot, bool selected)
     }
     if (selected && g_slot_confirm_ready && (g_slot_confirm_index == slot))
     {
-        return g_slot_summaries[slot].generic ? "再按加键" : "再按学习";
+        return "再按学习";
     }
     if (slot == g_active_slot)
     {
@@ -1388,8 +1383,14 @@ void render_network_page()
 
 void draw_notice()
 {
-    if ((g_notice_text[0] == '\0') || (static_cast<int32_t>(millis() - g_notice_until_ms) >= 0))
+    if (g_notice_text[0] == '\0')
     {
+        return;
+    }
+    if (static_cast<int32_t>(millis() - g_notice_until_ms) >= 0)
+    {
+        g_notice_text[0] = '\0';
+        g_notice_until_ms = 0U;
         return;
     }
 
@@ -1497,6 +1498,7 @@ const char *translate_notice(const char *message)
 }
 
 LocalUi::LocalUi() :
+    last_button_poll_ms_(0U),
     last_frame_ms_(0U),
     started_(false)
 {
@@ -1516,7 +1518,9 @@ void LocalUi::begin()
 
     build_pages();
     started_ = true;
-    last_frame_ms_ = millis();
+    last_button_poll_ms_ = millis();
+    last_frame_ms_ = last_button_poll_ms_;
+    g_render_requested = true;
 }
 
 void LocalUi::set_profile_slot(uint8_t active_slot, uint8_t slot_count)
@@ -1575,16 +1579,25 @@ LocalUiAction LocalUi::poll(const AirconIrService &ir, const EspAtTransport &tra
     transport.status(&g_transport_status);
 
     const uint32_t now = millis();
-    if (started_ && ((now - last_frame_ms_) >= kUiFrameMs))
+    if (started_ && ((now - last_button_poll_ms_) >= kButtonPollMs))
+    {
+        astra_ui_port_poll_buttons();
+        process_buttons();
+        last_button_poll_ms_ = now;
+    }
+
+    const bool should_render = g_render_requested ||
+                               (!ir.is_learning() && ((now - last_frame_ms_) >= kUiFrameMs));
+    if (started_ && should_render)
     {
         update_dynamic_titles();
-        process_buttons();
         if (g_current_page->getType() == "List")
         {
             g_selector.setPosition();
         }
         render_ui();
         last_frame_ms_ = now;
+        g_render_requested = false;
     }
 
     const LocalUiAction action = g_pending_action;
@@ -1596,6 +1609,7 @@ void LocalUi::notify(const char *message)
 {
     snprintf(g_notice_text, sizeof(g_notice_text), "%s", translate_notice(message));
     g_notice_until_ms = millis() + kNoticeMs;
+    g_render_requested = true;
 }
 
 void LocalUi::diagnostics_json(char *out, size_t out_size) const
