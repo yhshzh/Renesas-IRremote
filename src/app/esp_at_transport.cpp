@@ -163,6 +163,10 @@ EspAtTransport::EspAtTransport() :
     uart_(),
     line_(),
     line_len_(0U),
+    deferred_packets_(),
+    deferred_packet_head_(0U),
+    deferred_packet_tail_(0U),
+    deferred_packet_count_(0U),
     pending_link_{TransportKind::Tcp, 0},
     pending_payload_(),
     pending_payload_len_(0U),
@@ -188,6 +192,9 @@ EspAtTransport::EspAtTransport() :
     wifi_credentials_version_(0U),
     mqtt_status_version_(0U),
     at_error_count_(0U),
+    mqtt_rx_packet_count_(0U),
+    deferred_packet_drop_count_(0U),
+    mqtt_publish_preempt_count_(0U),
     last_at_error_command_(),
     last_at_result_(),
     next_wifi_info_query_ms_(0U),
@@ -248,6 +255,11 @@ void EspAtTransport::begin()
 
 bool EspAtTransport::poll(TransportPacket *packet)
 {
+    if (dequeue_received_packet(packet))
+    {
+        return true;
+    }
+
     service_wifi_info_query();
 
     uint8_t value = 0U;
@@ -526,6 +538,12 @@ bool EspAtTransport::mqtt_publish(const char *topic, const char *payload, bool r
     {
         return false;
     }
+    if (has_pending_packet())
+    {
+        mqtt_publish_preempt_count_++;
+        copy_text(last_at_result_, sizeof(last_at_result_), "rx_pending");
+        return false;
+    }
     if (wait_cancel_requested_)
     {
         copy_text(last_at_result_, sizeof(last_at_result_), "cancelled");
@@ -638,10 +656,14 @@ void EspAtTransport::at_diagnostics_json(char *out, size_t out_size) const
     app_json_escape(last_at_result_, result_escaped, sizeof(result_escaped));
     snprintf(out,
              out_size,
-             "{\"error_count\":%lu,\"last_error_command\":\"%s\",\"last_result\":\"%s\"}",
+             "{\"error_count\":%lu,\"last_error_command\":\"%s\",\"last_result\":\"%s\","
+             "\"mqtt_rx_count\":%lu,\"deferred_drop_count\":%lu,\"publish_preempt_count\":%lu}",
              static_cast<unsigned long>(at_error_count_),
              command_escaped,
-             result_escaped);
+             result_escaped,
+             static_cast<unsigned long>(mqtt_rx_packet_count_),
+             static_cast<unsigned long>(deferred_packet_drop_count_),
+             static_cast<unsigned long>(mqtt_publish_preempt_count_));
 }
 
 uint32_t EspAtTransport::wifi_status_version() const
@@ -680,6 +702,11 @@ uint32_t EspAtTransport::mqtt_status_version() const
 bool EspAtTransport::mqtt_connected() const
 {
     return mqtt_connected_;
+}
+
+bool EspAtTransport::has_pending_packet() const
+{
+    return deferred_packet_count_ > 0U;
 }
 
 int EspAtTransport::ble_service_index() const
@@ -742,8 +769,6 @@ bool EspAtTransport::wait_for_at_result(uint32_t timeout_ms)
     }
 
     const uint32_t start = millis();
-    char response[128];
-    size_t response_len = 0U;
     uint8_t value = 0U;
 
     while ((millis() - start) < timeout_ms)
@@ -766,38 +791,36 @@ bool EspAtTransport::wait_for_at_result(uint32_t timeout_ms)
 
         if ('\n' == value)
         {
-            if (0U == response_len)
+            if (0U == line_len_)
             {
                 continue;
             }
 
-            response[response_len] = '\0';
-            if ((0 == strcmp(response, "OK")) ||
-                (0 == strcmp(response, "SEND OK")) ||
-                (0 == strcmp(response, "ready")) ||
-                (0 == strcmp(response, "+MQTTPUB:OK")) ||
-                (0 == strcmp(response, "ALREADY SUBSCRIBE")))
+            line_[line_len_] = '\0';
+            line_len_ = 0U;
+            if ((0 == strcmp(line_, "OK")) ||
+                (0 == strcmp(line_, "SEND OK")) ||
+                (0 == strcmp(line_, "ready")) ||
+                (0 == strcmp(line_, "+MQTTPUB:OK")) ||
+                (0 == strcmp(line_, "ALREADY SUBSCRIBE")))
             {
-                process_wifi_line(response);
-                copy_text(last_at_result_, sizeof(last_at_result_), response);
+                process_wifi_line(line_);
+                copy_text(last_at_result_, sizeof(last_at_result_), line_);
                 return true;
             }
 
-            if ((0 == strcmp(response, "ERROR")) ||
-                (0 == strcmp(response, "FAIL")) ||
-                (0 == strcmp(response, "SEND FAIL")) ||
-                ((0 == strncmp(response, "+CWJAP:", 7U)) && ('"' != response[7U])) ||
-                (0 == strncmp(response, "busy", 4U)))
+            if ((0 == strcmp(line_, "ERROR")) ||
+                (0 == strcmp(line_, "FAIL")) ||
+                (0 == strcmp(line_, "SEND FAIL")) ||
+                ((0 == strncmp(line_, "+CWJAP:", 7U)) && ('"' != line_[7U])) ||
+                (0 == strncmp(line_, "busy", 4U)))
             {
-                process_wifi_line(response);
-                copy_text(last_at_result_, sizeof(last_at_result_), response);
+                process_wifi_line(line_);
+                copy_text(last_at_result_, sizeof(last_at_result_), line_);
                 return false;
             }
 
-            process_wifi_line(response);
-            process_gatts_char_line(response);
-            process_mqtt_line(response);
-            response_len = 0U;
+            (void) enqueue_received_packet(line_);
             service_idle();
             if (wait_cancel_requested_)
             {
@@ -807,14 +830,7 @@ bool EspAtTransport::wait_for_at_result(uint32_t timeout_ms)
             continue;
         }
 
-        if (response_len < (sizeof(response) - 1U))
-        {
-            response[response_len++] = static_cast<char>(value);
-        }
-        else
-        {
-            response_len = 0U;
-        }
+        append_rx(value);
     }
 
     copy_text(last_at_result_, sizeof(last_at_result_), "timeout");
@@ -849,6 +865,7 @@ bool EspAtTransport::wait_for_prompt(uint32_t timeout_ms)
             {
                 line_[line_len_] = '\0';
                 line_len_ = 0U;
+                (void) enqueue_received_packet(line_);
             }
         }
         else
@@ -863,6 +880,46 @@ bool EspAtTransport::wait_for_prompt(uint32_t timeout_ms)
     }
 
     return false;
+}
+
+bool EspAtTransport::enqueue_received_packet(const char *line)
+{
+    if ((NULL == line) || ('\0' == line[0]))
+    {
+        return false;
+    }
+
+    if (deferred_packet_count_ >= kDeferredPacketCapacity)
+    {
+        deferred_packet_drop_count_++;
+        (void) process_line(line, NULL);
+        return false;
+    }
+
+    TransportPacket *packet = &deferred_packets_[deferred_packet_tail_];
+    if (!process_line(line, packet))
+    {
+        return false;
+    }
+
+    deferred_packet_tail_ = static_cast<uint8_t>((deferred_packet_tail_ + 1U) %
+                                                  kDeferredPacketCapacity);
+    deferred_packet_count_++;
+    return true;
+}
+
+bool EspAtTransport::dequeue_received_packet(TransportPacket *packet)
+{
+    if ((NULL == packet) || (0U == deferred_packet_count_))
+    {
+        return false;
+    }
+
+    *packet = deferred_packets_[deferred_packet_head_];
+    deferred_packet_head_ = static_cast<uint8_t>((deferred_packet_head_ + 1U) %
+                                                  kDeferredPacketCapacity);
+    deferred_packet_count_--;
+    return true;
 }
 
 void EspAtTransport::send_data_command(const char *command, const char *payload)
@@ -1138,6 +1195,7 @@ bool EspAtTransport::parse_mqtt_subrecv(const char *line, TransportPacket *packe
     packet->link.kind = TransportKind::Mqtt;
     packet->link.id = 0;
     copy_payload(packet->payload, sizeof(packet->payload), after_len + 1, static_cast<int>(declared_len));
+    mqtt_rx_packet_count_++;
     return true;
 }
 

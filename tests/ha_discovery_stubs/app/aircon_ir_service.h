@@ -34,13 +34,17 @@ class AirconIrService
 {
 public:
     bool learning = false;
+    int apply_count = 0;
+    char last_apply_json[320] = {};
 
     void start_learning() { learning = true; }
     void stop_learning() { learning = false; }
     void clear_profile() {}
 
-    bool apply_state_json(const char *, char *error, size_t error_size)
+    bool apply_state_json(const char *json, char *error, size_t error_size)
     {
+        apply_count++;
+        snprintf(last_apply_json, sizeof(last_apply_json), "%s", (NULL == json) ? "" : json);
         if ((NULL != error) && (error_size > 0U)) { error[0] = '\0'; }
         return true;
     }

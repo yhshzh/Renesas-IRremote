@@ -15,6 +15,9 @@ struct HomeAssistantStatus
     bool discovery_published;
     bool subscriptions_ready;
     bool profile_restored;
+    uint32_t ac_command_count;
+    uint32_t ac_command_success_count;
+    uint32_t ac_command_error_count;
     char base_topic[80];
 };
 
@@ -30,6 +33,9 @@ public:
                        AirconIrService &ir,
                        bool *profile_changed);
     void publish_state(EspAtTransport &transport, const AirconIrService &ir);
+    void publish_ac_update(EspAtTransport &transport,
+                           const AirconIrService &ir,
+                           const char *command_json);
     void publish_profile(EspAtTransport &transport, const AirconIrService &ir);
     void publish_slot_state(EspAtTransport &transport,
                             uint8_t active_slot,
@@ -49,6 +55,10 @@ private:
     void publish_availability(EspAtTransport &transport, bool online);
     void publish_network_state(EspAtTransport &transport);
     void subscribe_commands(EspAtTransport &transport);
+    bool publish_next_ac_state(EspAtTransport &transport);
+    bool publish_next_slot_state(EspAtTransport &transport);
+    bool publish_next_generic_state(EspAtTransport &transport);
+    bool publish_next_generic_discovery(EspAtTransport &transport);
     void publish_error(EspAtTransport &transport, const char *code);
     bool apply_command(const char *topic,
                        const char *payload,
@@ -71,7 +81,33 @@ private:
     bool subscriptions_ready_;
     bool profile_restored_;
     uint32_t next_mqtt_connect_ms_;
+    uint32_t next_subscription_attempt_ms_;
     uint32_t last_mqtt_status_version_;
+    uint32_t ac_command_count_;
+    uint32_t ac_command_success_count_;
+    uint32_t ac_command_error_count_;
+    AirconStatus pending_ac_status_;
+    char pending_ac_state_json_[900];
+    char pending_wifi_ip_[24];
+    bool pending_mqtt_connected_;
+    uint32_t pending_ac_state_due_ms_;
+    uint8_t pending_ac_state_index_;
+    bool pending_ac_state_;
+    uint8_t pending_slot_active_;
+    uint8_t pending_slot_count_;
+    bool pending_slot_learning_;
+    bool pending_slot_valid_[APP_PROFILE_SLOT_COUNT];
+    char pending_slot_protocols_[APP_PROFILE_SLOT_COUNT][24];
+    uint8_t pending_slot_state_index_;
+    bool pending_slot_state_;
+    GenericIrDeviceStatus pending_generic_status_;
+    GenericIrDeviceStatus discovered_generic_status_;
+    uint16_t pending_generic_state_index_;
+    uint8_t pending_generic_discovery_index_;
+    bool pending_generic_state_;
+    bool pending_generic_discovery_;
+    bool generic_discovery_initialized_;
+    uint8_t next_publish_lane_;
 };
 
 #endif

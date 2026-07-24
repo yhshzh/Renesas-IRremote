@@ -28,6 +28,16 @@ enum class GenericIrCommand : uint8_t
     Button18,
     Button19,
     Button20,
+    Button21,
+    Button22,
+    Button23,
+    Button24,
+    Button25,
+    Button26,
+    Button27,
+    Button28,
+    Button29,
+    Button30,
     Count,
 };
 
@@ -53,7 +63,9 @@ public:
         static const char *keys[] = {"power", "mute", "volume_up", "volume_down", "channel_up",
                                      "channel_down", "up", "down", "ok", "back", "button_11",
                                      "button_12", "button_13", "button_14", "button_15", "button_16",
-                                     "button_17", "button_18", "button_19", "button_20"};
+                                     "button_17", "button_18", "button_19", "button_20", "button_21",
+                                     "button_22", "button_23", "button_24", "button_25", "button_26",
+                                     "button_27", "button_28", "button_29", "button_30"};
         const uint8_t index = static_cast<uint8_t>(command);
         return (index < APP_GENERIC_IR_COMMAND_COUNT) ? keys[index] : "";
     }
@@ -61,7 +73,8 @@ public:
     static const char *command_label(GenericIrCommand command)
     {
         static const char *labels[] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "10",
-                                       "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"};
+                                       "11", "12", "13", "14", "15", "16", "17", "18", "19", "20",
+                                       "21", "22", "23", "24", "25", "26", "27", "28", "29", "30"};
         const uint8_t index = static_cast<uint8_t>(command);
         return (index < APP_GENERIC_IR_COMMAND_COUNT) ? labels[index] : "";
     }

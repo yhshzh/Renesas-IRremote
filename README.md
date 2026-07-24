@@ -8,11 +8,11 @@ Firmware for an RA4M2-based IR learning and transmission board. The board uses a
 
 - Learn IR frames from an onboard IR receiver
 - Transmit air-conditioner IR commands using IRremoteESP8266
-- Match TVs, set-top boxes, audio systems, fans, and other IR devices with up to 20 dynamically named learned keys
+- Store 20 independent A/C or generic-device slots, with up to 30 dynamically named learned keys per generic device
 - WiFi AP/TCP control via ESP-AT
 - BLE GATT control via ESP-AT
 - Home Assistant MQTT Discovery integration for climate, learning, and advanced A/C options
-- W25Q64 QSPI local A/C profile restore after reboot, with MQTT retained profile backup
+- W25Q64 QSPI restore for independent A/C and generic-device slots, with legacy-layout migration
 - SSD1306 OLED status UI with three-button learning, A/C control, network, and sync menus
 - JSON line protocol shared by WiFi and BLE
 - e2studio, VSCode, and command-line CMake build support
@@ -198,21 +198,21 @@ The three buttons are:
 - Back: move to the next item.
 
 The A/C page shows the active slot, learned state, power, temperature, mode,
-fan, swing, and sync actions. Learn and Slots expose multiple W25Q64 profile
-slots, learning start/stop, slot switching, and slot reload. Network shows
-WiFi, MQTT, Home Assistant, and BLE status plus sync/reset actions. More covers
-`turbo`, `quiet`, `econo`, `light`, `filter`, `clean`, `beep`, and `ifeel`.
-The Device page supports `TV`, `set-top box`, `audio`, `fan`, and `other`
-device types. Each type keeps its own learned key bank. Enable learning mode
-and select one of ten keys (`power`, `mute`,
-volume/channel up/down, up/down, OK, and back) to capture it; disable learning
-mode to transmit the stored key. Recognized protocols use the matching
+fan, swing, and sync actions. The Slots page handles slot switching and device
+type selection; confirming the A/C type starts learning immediately, and
+confirming the active slot again stops it. Network shows WiFi, MQTT, Home
+Assistant, and BLE status plus sync/reset actions. More covers `turbo`,
+`quiet`, `econo`, `light`, `filter`, `clean`, `beep`, and `ifeel`.
+The Device page displays the active generic-device type without changing it
+and provides per-key learning for `TV`, `set-top box`, `audio`, `fan`, and
+`other` slots. Every logical slot keeps its own 30-key bank, so two devices of
+the same type remain independent. Recognized protocols use the matching
 IRremoteESP8266 sender and unknown protocols fall back to the captured raw
 waveform. Device metadata and every key are stored in separate W25Q64 sectors.
 Successful local A/C changes send IR, save the W25Q64 profile, and publish the
 same state/profile updates used by Home Assistant.
-Home Assistant discovery also creates the generic device type selector, ten
-send buttons, ten learn buttons, and learned/learning status sensors. The
+Home Assistant discovery also creates the generic device type selector, up to
+30 dynamically named send buttons, and learned/learning status sensors. The
 Chinese dashboard template includes a dedicated generic-device view.
 The `diag` response includes local UI readiness, OLED SPI error counters, and
 button event counters for board bring-up.

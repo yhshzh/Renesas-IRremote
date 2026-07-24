@@ -103,119 +103,116 @@ views:
             name: 槽位学习中
             icon: mdi:database-clock
 
+      - type: entities
+        title: 20 个设备槽位
+        show_header_toggle: false
+        entities:
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_1_protocol
+            name: 槽位1
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_2_protocol
+            name: 槽位2
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_3_protocol
+            name: 槽位3
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_4_protocol
+            name: 槽位4
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_5_protocol
+            name: 槽位5
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_6_protocol
+            name: 槽位6
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_7_protocol
+            name: 槽位7
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_8_protocol
+            name: 槽位8
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_9_protocol
+            name: 槽位9
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_10_protocol
+            name: 槽位10
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_11_protocol
+            name: 槽位11
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_12_protocol
+            name: 槽位12
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_13_protocol
+            name: 槽位13
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_14_protocol
+            name: 槽位14
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_15_protocol
+            name: 槽位15
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_16_protocol
+            name: 槽位16
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_17_protocol
+            name: 槽位17
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_18_protocol
+            name: 槽位18
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_19_protocol
+            name: 槽位19
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_20_protocol
+            name: 槽位20
+
       - type: grid
-        title: 槽位
-        columns: 2
+        title: 空调槽位学习
+        columns: 4
         square: false
         cards:
-          - type: vertical-stack
-            cards:
-              - type: entity
-                entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_1_protocol
-                name: 槽位1
-                icon: mdi:numeric-1-box
-              - type: horizontal-stack
-                cards:
-                  - type: button
-                    name: 切换
-                    icon: mdi:database-marker
-                    tap_action:
-                      action: call-service
-                      service: select.select_option
-                      target:
-                        entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
-                      data:
-                        option: 槽位1
-                  - type: button
-                    entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_1
-                    name: 学习
-                    icon: mdi:database-import
-                    tap_action:
-                      action: call-service
-                      service: button.press
-                      target:
-                        entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_1
-          - type: vertical-stack
-            cards:
-              - type: entity
-                entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_2_protocol
-                name: 槽位2
-                icon: mdi:numeric-2-box
-              - type: horizontal-stack
-                cards:
-                  - type: button
-                    name: 切换
-                    icon: mdi:database-marker
-                    tap_action:
-                      action: call-service
-                      service: select.select_option
-                      target:
-                        entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
-                      data:
-                        option: 槽位2
-                  - type: button
-                    entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_2
-                    name: 学习
-                    icon: mdi:database-import
-                    tap_action:
-                      action: call-service
-                      service: button.press
-                      target:
-                        entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_2
-          - type: vertical-stack
-            cards:
-              - type: entity
-                entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_3_protocol
-                name: 槽位3
-                icon: mdi:numeric-3-box
-              - type: horizontal-stack
-                cards:
-                  - type: button
-                    name: 切换
-                    icon: mdi:database-marker
-                    tap_action:
-                      action: call-service
-                      service: select.select_option
-                      target:
-                        entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
-                      data:
-                        option: 槽位3
-                  - type: button
-                    entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_3
-                    name: 学习
-                    icon: mdi:database-import
-                    tap_action:
-                      action: call-service
-                      service: button.press
-                      target:
-                        entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_3
-          - type: vertical-stack
-            cards:
-              - type: entity
-                entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_4_protocol
-                name: 槽位4
-                icon: mdi:numeric-4-box
-              - type: horizontal-stack
-                cards:
-                  - type: button
-                    name: 切换
-                    icon: mdi:database-marker
-                    tap_action:
-                      action: call-service
-                      service: select.select_option
-                      target:
-                        entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
-                      data:
-                        option: 槽位4
-                  - type: button
-                    entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_4
-                    name: 学习
-                    icon: mdi:database-import
-                    tap_action:
-                      action: call-service
-                      service: button.press
-                      target:
-                        entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_4
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_1
+            name: 槽位1
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_2
+            name: 槽位2
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_3
+            name: 槽位3
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_4
+            name: 槽位4
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_5
+            name: 槽位5
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_6
+            name: 槽位6
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_7
+            name: 槽位7
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_8
+            name: 槽位8
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_9
+            name: 槽位9
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_10
+            name: 槽位10
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_11
+            name: 槽位11
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_12
+            name: 槽位12
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_13
+            name: 槽位13
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_14
+            name: 槽位14
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_15
+            name: 槽位15
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_16
+            name: 槽位16
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_17
+            name: 槽位17
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_18
+            name: 槽位18
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_19
+            name: 槽位19
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_20
+            name: 槽位20
 
       - type: horizontal-stack
         cards:
@@ -271,6 +268,8 @@ views:
           - entity: button.ra4m2_ir_84ffc3c2_ac1_device_learn_new
           - entity: sensor.ra4m2_ir_84ffc3c2_ac1_device_learned
           - entity: sensor.ra4m2_ir_84ffc3c2_ac1_device_learning
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_device_last_action
+            name: 最后操作
 
       - type: grid
         title: 遥控按键
@@ -317,6 +316,26 @@ views:
             entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_19
           - type: button
             entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_20
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_21
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_22
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_23
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_24
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_25
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_26
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_27
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_28
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_29
+          - type: button
+            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_30
 
       - type: entities
         title: 按键命名
@@ -342,3 +361,13 @@ views:
           - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_18_name
           - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_19_name
           - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_20_name
+          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_21_name
+          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_22_name
+          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_23_name
+          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_24_name
+          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_25_name
+          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_26_name
+          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_27_name
+          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_28_name
+          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_29_name
+          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_30_name

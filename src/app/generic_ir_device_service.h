@@ -30,6 +30,16 @@ enum class GenericIrCommand : uint8_t
     Button18,
     Button19,
     Button20,
+    Button21,
+    Button22,
+    Button23,
+    Button24,
+    Button25,
+    Button26,
+    Button27,
+    Button28,
+    Button29,
+    Button30,
     Count,
 };
 
@@ -52,9 +62,12 @@ class GenericIrDeviceService
 public:
     GenericIrDeviceService();
 
-    void begin(ProfileStore &store);
+    void begin();
+    bool load_from_slot(uint8_t slot, const char *metadata_json, ProfileStore &store);
+    bool create_slot(uint8_t slot, const char *type, ProfileStore &store);
+    bool migrate_legacy_slot(uint8_t slot, const char *metadata_json, ProfileStore &store);
+    void deactivate();
     bool set_type(const char *type, ProfileStore &store);
-    void cycle_type(ProfileStore &store);
     bool start_learning(GenericIrCommand command, AirconIrService &ir);
     void stop_learning(AirconIrService &ir);
     bool handle_capture(AirconIrService &ir, ProfileStore &store, char *error, size_t error_size);
@@ -66,7 +79,6 @@ public:
     bool clear(GenericIrCommand command, ProfileStore &store);
     bool rename(GenericIrCommand command, const char *name, ProfileStore &store);
     bool rename_device(const char *name, ProfileStore &store);
-    bool save_to_slot(uint8_t slot, ProfileStore &store);
     bool next_unlearned(GenericIrCommand *out) const;
     bool is_learning() const;
     GenericIrCommand learning_command() const;
@@ -83,13 +95,17 @@ public:
 private:
     bool save_meta(ProfileStore &store);
     bool save_names(ProfileStore &store);
-    void load_names(ProfileStore &store);
+    void load_names(const char *metadata_json);
     void refresh_commands(ProfileStore &store);
     void update_command_summary(GenericIrCommand command, const char *json);
+    uint32_t next_generation(ProfileStore &store) const;
     static uint8_t command_index(GenericIrCommand command);
-    uint8_t command_slot(GenericIrCommand command) const;
+    uint16_t command_slot(GenericIrCommand command) const;
     uint8_t type_index() const;
 
+    bool active_;
+    uint8_t active_slot_;
+    uint32_t generation_;
     char type_[16];
     char device_name_[24];
     int8_t learning_command_;

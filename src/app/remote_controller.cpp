@@ -6,6 +6,7 @@
 #include "Arduino.h"
 #include "app/app_identity.h"
 #include "app/app_json.h"
+#include "app/device_storage_layout.h"
 
 #undef APP_MQTT_CLIENT_ID
 #undef APP_MQTT_BASE_TOPIC
@@ -142,6 +143,8 @@ RemoteController::RemoteController() :
     last_wifi_status_version_(0U),
     last_wifi_credentials_version_(0U),
     last_mqtt_status_version_(0U),
+    profile_save_pending_(false),
+    profile_save_due_ms_(0U),
     last_ha_learning_(false),
     ha_slot_state_dirty_(true),
     ha_generic_state_dirty_(true),
@@ -165,17 +168,18 @@ void RemoteController::transport_idle_callback(void *context)
 void RemoteController::service_ui_during_transport_wait()
 {
     update_local_ui_context();
-    const LocalUiAction action = ui_.poll(ir_, transport_);
-    if (LocalUiAction::None != action)
+    LocalUiEvent event = {LocalUiAction::None, 0U};
+    ui_.poll(ir_, transport_, &event);
+    if (LocalUiAction::None != event.action)
     {
-        (void) enqueue_ui_action(action);
+        (void) enqueue_ui_action(event);
         transport_.cancel_active_wait();
     }
 }
 
-bool RemoteController::enqueue_ui_action(LocalUiAction action)
+bool RemoteController::enqueue_ui_action(const LocalUiEvent &event)
 {
-    if (LocalUiAction::None == action)
+    if (LocalUiAction::None == event.action)
     {
         return true;
     }
@@ -184,25 +188,25 @@ bool RemoteController::enqueue_ui_action(LocalUiAction action)
         return false;
     }
 
-    deferred_ui_actions_[deferred_ui_action_tail_] = action;
+    deferred_ui_actions_[deferred_ui_action_tail_] = event;
     deferred_ui_action_tail_ = static_cast<uint8_t>((deferred_ui_action_tail_ + 1U) %
                                                     kDeferredUiActionCapacity);
     deferred_ui_action_count_++;
     return true;
 }
 
-LocalUiAction RemoteController::dequeue_ui_action()
+bool RemoteController::dequeue_ui_action(LocalUiEvent *event)
 {
-    if (0U == deferred_ui_action_count_)
+    if ((NULL == event) || (0U == deferred_ui_action_count_))
     {
-        return LocalUiAction::None;
+        return false;
     }
 
-    const LocalUiAction action = deferred_ui_actions_[deferred_ui_action_head_];
+    *event = deferred_ui_actions_[deferred_ui_action_head_];
     deferred_ui_action_head_ = static_cast<uint8_t>((deferred_ui_action_head_ + 1U) %
                                                     kDeferredUiActionCapacity);
     deferred_ui_action_count_--;
-    return action;
+    return true;
 }
 
 bool RemoteController::active_slot_is_generic() const
@@ -210,11 +214,35 @@ bool RemoteController::active_slot_is_generic() const
     return (active_slot_ < APP_PROFILE_SLOT_COUNT) && slot_generic_[active_slot_];
 }
 
+bool RemoteController::active_slot_accepts_aircon() const
+{
+    AirconStatus status;
+    ir_.status(&status);
+    return (active_slot_ < APP_PROFILE_SLOT_COUNT) &&
+           !slot_generic_[active_slot_] &&
+           (slot_valid_[active_slot_] || status.valid);
+}
+
+bool RemoteController::packet_targets_aircon(const TransportPacket &packet) const
+{
+    if (TransportKind::Mqtt != packet.link.kind)
+    {
+        return false;
+    }
+
+    char prefix[128];
+    snprintf(prefix, sizeof(prefix), "%s/ac/1/", APP_MQTT_BASE_TOPIC);
+    const size_t prefix_length = strlen(prefix);
+    return (0 == strncmp(packet.topic, prefix, prefix_length)) ||
+           matches_ha_topic(packet.topic, "learn/set");
+}
+
 void RemoteController::begin()
 {
     ir_.begin();
     profile_store_.begin();
-    generic_.begin(profile_store_);
+    (void) ensure_storage_layout();
+    generic_.begin();
     refresh_profile_slot_summaries();
     active_slot_ = 0U;
     (void) load_profile_from_slot(active_slot_, false);
@@ -232,16 +260,91 @@ void RemoteController::begin()
     last_mqtt_status_version_ = transport_.mqtt_status_version();
 }
 
+bool RemoteController::ensure_storage_layout()
+{
+    if (profile_store_.load_slot_pair(APP_STORAGE_LAYOUT_SLOT_A,
+                                      APP_STORAGE_LAYOUT_SLOT_B,
+                                      g_profile_buffer,
+                                      sizeof(g_profile_buffer)))
+    {
+        char kind[24] = {};
+        int32_t version = 0;
+        bool complete = false;
+        if (app_json_get_string(g_profile_buffer, "kind", kind, sizeof(kind)) &&
+            (0 == strcmp(kind, "storage_layout")) &&
+            app_json_get_int(g_profile_buffer, "version", &version) &&
+            (2 == version) &&
+            app_json_get_bool(g_profile_buffer, "migration_complete", &complete) &&
+            complete)
+        {
+            return true;
+        }
+    }
+
+    bool migration_ok = true;
+    for (uint8_t slot = 0U; slot < APP_LEGACY_PROFILE_SLOT_COUNT; slot++)
+    {
+        if (!profile_store_.load_slot(slot, g_profile_buffer, sizeof(g_profile_buffer)))
+        {
+            continue;
+        }
+
+        char kind[24] = {};
+        if (app_json_get_string(g_profile_buffer, "kind", kind, sizeof(kind)) &&
+            (0 == strcmp(kind, "generic_device")))
+        {
+            migration_ok = generic_.migrate_legacy_slot(slot, g_profile_buffer, profile_store_) &&
+                           migration_ok;
+        }
+        else
+        {
+            migration_ok = profile_store_.save_slot_pair(app_storage::device_meta_a(slot),
+                                                          app_storage::device_meta_b(slot),
+                                                          g_profile_buffer) &&
+                           migration_ok;
+        }
+    }
+
+    if (profile_store_.load_slot(APP_LEGACY_WIFI_CONFIG_SLOT,
+                                 g_profile_buffer,
+                                 sizeof(g_profile_buffer)))
+    {
+        migration_ok = profile_store_.save_slot_pair(APP_WIFI_CONFIG_SLOT_A,
+                                                      APP_WIFI_CONFIG_SLOT_B,
+                                                      g_profile_buffer) &&
+                       migration_ok;
+    }
+
+    if (!migration_ok)
+    {
+        generic_.deactivate();
+        return false;
+    }
+
+    snprintf(g_profile_buffer,
+             sizeof(g_profile_buffer),
+             "{\"kind\":\"storage_layout\",\"version\":2,"
+             "\"migration_complete\":true,\"device_slots\":%u,\"buttons_per_device\":%u}",
+             static_cast<unsigned int>(APP_PROFILE_SLOT_COUNT),
+             static_cast<unsigned int>(APP_GENERIC_IR_COMMAND_COUNT));
+    const bool saved = profile_store_.save_slot_pair(APP_STORAGE_LAYOUT_SLOT_A,
+                                                      APP_STORAGE_LAYOUT_SLOT_B,
+                                                      g_profile_buffer);
+    generic_.deactivate();
+    return saved;
+}
+
 void RemoteController::poll()
 {
     transport_.resume_waits();
     update_local_ui_context();
-    const LocalUiAction immediate_action = ui_.poll(ir_, transport_);
-    (void) enqueue_ui_action(immediate_action);
-    const LocalUiAction action = dequeue_ui_action();
-    if (LocalUiAction::None != action)
+    LocalUiEvent immediate_event = {LocalUiAction::None, 0U};
+    ui_.poll(ir_, transport_, &immediate_event);
+    (void) enqueue_ui_action(immediate_event);
+    LocalUiEvent event = {LocalUiAction::None, 0U};
+    if (dequeue_ui_action(&event) && (LocalUiAction::None != event.action))
     {
-        handle_local_action(action);
+        handle_local_action(event);
     }
 
     const bool generic_was_learning = generic_.is_learning();
@@ -252,7 +355,7 @@ void RemoteController::poll()
             char error[48];
             if (generic_.handle_capture(ir_, profile_store_, error, sizeof(error)))
             {
-                (void) save_generic_to_active_slot();
+                (void) refresh_generic_active_slot_summary();
                 ui_.notify("按键已学习");
                 broadcast_state("device_learned");
                 ha_generic_state_dirty_ = true;
@@ -265,6 +368,7 @@ void RemoteController::poll()
         }
         else
         {
+            profile_save_pending_ = false;
             save_profile_to_flash();
             ui_.notify("学习成功");
             char payload[1100];
@@ -296,14 +400,24 @@ void RemoteController::poll()
         {
             ha_slot_state_dirty_ = true;
         }
+        else if (!active_slot_accepts_aircon() && packet_targets_aircon(packet))
+        {
+            ha_.publish_ack(transport_, "slot_not_aircon");
+        }
         else if (!ha_.handle_packet(packet, transport_, ir_, &profile_changed))
         {
             handle_packet(packet);
         }
         else if (profile_changed)
         {
-            save_profile_to_flash();
+            schedule_profile_save();
         }
+    }
+
+    if (profile_save_pending_ && !transport_.has_pending_packet() &&
+        (static_cast<int32_t>(millis() - profile_save_due_ms_) >= 0))
+    {
+        flush_profile_save();
     }
 
     const uint32_t wifi_status_version = transport_.wifi_status_version();
@@ -375,7 +489,7 @@ void RemoteController::handle_packet(const TransportPacket &packet)
             send_error(packet.link, "bad_device_type");
             return;
         }
-        (void) save_generic_to_active_slot();
+        (void) refresh_generic_active_slot_summary();
         send_ack(packet.link, "device_type_set");
         ha_generic_state_dirty_ = true;
         broadcast_state("state");
@@ -424,6 +538,11 @@ void RemoteController::handle_packet(const TransportPacket &packet)
     }
     else if (0 == strcmp(kind, "learn_start"))
     {
+        if (!active_slot_accepts_aircon())
+        {
+            send_error(packet.link, "slot_not_aircon");
+            return;
+        }
         ir_.start_learning();
         send_ack(packet.link, "learn_started");
         ha_.publish_state(transport_, ir_);
@@ -436,6 +555,11 @@ void RemoteController::handle_packet(const TransportPacket &packet)
     }
     else if (0 == strcmp(kind, "ac_set"))
     {
+        if (!active_slot_accepts_aircon())
+        {
+            send_error(packet.link, "slot_not_aircon");
+            return;
+        }
         char error[48];
         if (!ir_.apply_state_json(packet.payload, error, sizeof(error)))
         {
@@ -446,9 +570,8 @@ void RemoteController::handle_packet(const TransportPacket &packet)
         char payload[1100];
         make_state_json(payload, sizeof(payload), "ir_tx");
         transport_.send(packet.link, payload);
-        save_profile_to_flash();
-        ha_.publish_profile(transport_, ir_);
-        ha_.publish_state(transport_, ir_);
+        ha_.publish_ac_update(transport_, ir_, packet.payload);
+        schedule_profile_save();
     }
     else if (0 == strcmp(kind, "wifi_set"))
     {
@@ -495,11 +618,34 @@ bool RemoteController::handle_ha_generic_packet(const TransportPacket &packet)
 
     if (matches_ha_topic(packet.topic, "device/type/set"))
     {
-        if (generic_.set_type(packet.payload, profile_store_))
+        static const char *const type_values[] = {"tv", "set_top_box", "audio", "fan", "other"};
+        static const char *const type_labels[] = {"电视", "机顶盒", "音响", "风扇", "其他"};
+        uint8_t type_index = 0xFFU;
+        if ((0 == strcmp(packet.payload, "aircon")) ||
+            (0 == strcmp(packet.payload, "ac")) ||
+            (0 == strcmp(packet.payload, "空调")))
         {
-            (void) save_generic_to_active_slot();
+            type_index = 0U;
+        }
+        for (uint8_t i = 0U;
+             (0xFFU == type_index) && (i < APP_GENERIC_IR_DEVICE_TYPE_COUNT);
+             i++)
+        {
+            if ((0 == strcmp(packet.payload, type_values[i])) ||
+                (0 == strcmp(packet.payload, type_labels[i])))
+            {
+                type_index = static_cast<uint8_t>(i + 1U);
+            }
+        }
+
+        const bool same_aircon = (0U == type_index) &&
+                                 slot_valid_[active_slot_] &&
+                                 !active_slot_is_generic();
+        if ((0xFFU != type_index) && (same_aircon || configure_active_slot(type_index)))
+        {
             ha_.publish_ack(transport_, "device_type_set");
-            broadcast_state("state");
+            ha_slot_state_dirty_ = true;
+            ha_generic_state_dirty_ = true;
         }
         else
         {
@@ -512,7 +658,7 @@ bool RemoteController::handle_ha_generic_packet(const TransportPacket &packet)
     {
         if (generic_.rename_device(packet.payload, profile_store_))
         {
-            (void) save_generic_to_active_slot();
+            (void) refresh_generic_active_slot_summary();
             ha_.publish_ack(transport_, "device_name_set");
             broadcast_state("state");
         }
@@ -663,8 +809,9 @@ bool RemoteController::handle_ha_slot_packet(const TransportPacket &packet)
     return false;
 }
 
-void RemoteController::handle_local_action(LocalUiAction action)
+void RemoteController::handle_local_action(const LocalUiEvent &event)
 {
+    const LocalUiAction action = event.action;
     switch (action)
     {
         case LocalUiAction::PowerToggle:
@@ -859,24 +1006,6 @@ void RemoteController::handle_local_action(LocalUiAction action)
             (void) apply_local_ac_command(command, notice);
             break;
         }
-        case LocalUiAction::GenericTypeNext:
-            if (active_slot_is_generic())
-            {
-                generic_.cycle_type(profile_store_);
-                (void) save_generic_to_active_slot();
-                ui_.notify("设备类型已切换");
-            }
-            else if (save_generic_to_active_slot())
-            {
-                ui_.notify("设备槽位已创建");
-            }
-            else
-            {
-                ui_.notify("设备槽位创建失败");
-            }
-            ha_generic_state_dirty_ = true;
-            broadcast_state("state");
-            break;
         case LocalUiAction::GenericLearnNew:
         {
             GenericIrCommand command;
@@ -889,155 +1018,41 @@ void RemoteController::handle_local_action(LocalUiAction action)
             (void) start_generic_learning(command);
             break;
         }
-        case LocalUiAction::GenericPower:
-            handle_generic_action(GenericIrCommand::Power);
-            break;
-        case LocalUiAction::GenericMute:
-            handle_generic_action(GenericIrCommand::Mute);
-            break;
-        case LocalUiAction::GenericVolumeUp:
-            handle_generic_action(GenericIrCommand::VolumeUp);
-            break;
-        case LocalUiAction::GenericVolumeDown:
-            handle_generic_action(GenericIrCommand::VolumeDown);
-            break;
-        case LocalUiAction::GenericChannelUp:
-            handle_generic_action(GenericIrCommand::ChannelUp);
-            break;
-        case LocalUiAction::GenericChannelDown:
-            handle_generic_action(GenericIrCommand::ChannelDown);
-            break;
-        case LocalUiAction::GenericUp:
-            handle_generic_action(GenericIrCommand::Up);
-            break;
-        case LocalUiAction::GenericDown:
-            handle_generic_action(GenericIrCommand::Down);
-            break;
-        case LocalUiAction::GenericOk:
-            handle_generic_action(GenericIrCommand::Ok);
-            break;
-        case LocalUiAction::GenericBack:
-            handle_generic_action(GenericIrCommand::Back);
-            break;
-        case LocalUiAction::GenericButton11:
-            handle_generic_action(GenericIrCommand::Button11);
-            break;
-        case LocalUiAction::GenericButton12:
-            handle_generic_action(GenericIrCommand::Button12);
-            break;
-        case LocalUiAction::GenericButton13:
-            handle_generic_action(GenericIrCommand::Button13);
-            break;
-        case LocalUiAction::GenericButton14:
-            handle_generic_action(GenericIrCommand::Button14);
-            break;
-        case LocalUiAction::GenericButton15:
-            handle_generic_action(GenericIrCommand::Button15);
-            break;
-        case LocalUiAction::GenericButton16:
-            handle_generic_action(GenericIrCommand::Button16);
-            break;
-        case LocalUiAction::GenericButton17:
-            handle_generic_action(GenericIrCommand::Button17);
-            break;
-        case LocalUiAction::GenericButton18:
-            handle_generic_action(GenericIrCommand::Button18);
-            break;
-        case LocalUiAction::GenericButton19:
-            handle_generic_action(GenericIrCommand::Button19);
-            break;
-        case LocalUiAction::GenericButton20:
-            handle_generic_action(GenericIrCommand::Button20);
-            break;
-        case LocalUiAction::GenericLearnPower:
-            (void) start_generic_learning(GenericIrCommand::Power);
-            break;
-        case LocalUiAction::GenericLearnMute:
-            (void) start_generic_learning(GenericIrCommand::Mute);
-            break;
-        case LocalUiAction::GenericLearnVolumeUp:
-            (void) start_generic_learning(GenericIrCommand::VolumeUp);
-            break;
-        case LocalUiAction::GenericLearnVolumeDown:
-            (void) start_generic_learning(GenericIrCommand::VolumeDown);
-            break;
-        case LocalUiAction::GenericLearnChannelUp:
-            (void) start_generic_learning(GenericIrCommand::ChannelUp);
-            break;
-        case LocalUiAction::GenericLearnChannelDown:
-            (void) start_generic_learning(GenericIrCommand::ChannelDown);
-            break;
-        case LocalUiAction::GenericLearnUp:
-            (void) start_generic_learning(GenericIrCommand::Up);
-            break;
-        case LocalUiAction::GenericLearnDown:
-            (void) start_generic_learning(GenericIrCommand::Down);
-            break;
-        case LocalUiAction::GenericLearnOk:
-            (void) start_generic_learning(GenericIrCommand::Ok);
-            break;
-        case LocalUiAction::GenericLearnBack:
-            (void) start_generic_learning(GenericIrCommand::Back);
-            break;
-        case LocalUiAction::GenericLearnButton11:
-            (void) start_generic_learning(GenericIrCommand::Button11);
-            break;
-        case LocalUiAction::GenericLearnButton12:
-            (void) start_generic_learning(GenericIrCommand::Button12);
-            break;
-        case LocalUiAction::GenericLearnButton13:
-            (void) start_generic_learning(GenericIrCommand::Button13);
-            break;
-        case LocalUiAction::GenericLearnButton14:
-            (void) start_generic_learning(GenericIrCommand::Button14);
-            break;
-        case LocalUiAction::GenericLearnButton15:
-            (void) start_generic_learning(GenericIrCommand::Button15);
-            break;
-        case LocalUiAction::GenericLearnButton16:
-            (void) start_generic_learning(GenericIrCommand::Button16);
-            break;
-        case LocalUiAction::GenericLearnButton17:
-            (void) start_generic_learning(GenericIrCommand::Button17);
-            break;
-        case LocalUiAction::GenericLearnButton18:
-            (void) start_generic_learning(GenericIrCommand::Button18);
-            break;
-        case LocalUiAction::GenericLearnButton19:
-            (void) start_generic_learning(GenericIrCommand::Button19);
-            break;
-        case LocalUiAction::GenericLearnButton20:
-            (void) start_generic_learning(GenericIrCommand::Button20);
-            break;
-        case LocalUiAction::StartLearning:
-            if (ir_.is_learning())
+        case LocalUiAction::GenericSend:
+            if (event.value < APP_GENERIC_IR_COMMAND_COUNT)
             {
-                break;
+                handle_generic_action(static_cast<GenericIrCommand>(event.value));
             }
-            ir_.start_learning();
-            ui_.notify("LEARN START");
-            ha_slot_state_dirty_ = true;
+            break;
+        case LocalUiAction::GenericLearn:
+            if (event.value < APP_GENERIC_IR_COMMAND_COUNT)
+            {
+                (void) start_generic_learning(static_cast<GenericIrCommand>(event.value));
+            }
             break;
         case LocalUiAction::StopLearning:
             if (!ir_.is_learning())
             {
                 break;
             }
-            ir_.stop_learning();
+            if (generic_.is_learning())
+            {
+                generic_.stop_learning(ir_);
+                ha_generic_state_dirty_ = true;
+            }
+            else
+            {
+                ir_.stop_learning();
+            }
             ui_.notify("LEARN STOP");
             ha_slot_state_dirty_ = true;
+            ha_.publish_state(transport_, ir_);
             break;
-        case LocalUiAction::SelectSlot1:
-            select_profile_slot(0U);
+        case LocalUiAction::SelectSlot:
+            select_profile_slot(event.value);
             break;
-        case LocalUiAction::SelectSlot2:
-            select_profile_slot(1U);
-            break;
-        case LocalUiAction::SelectSlot3:
-            select_profile_slot(2U);
-            break;
-        case LocalUiAction::SelectSlot4:
-            select_profile_slot(3U);
+        case LocalUiAction::ConfigureSlotType:
+            (void) configure_active_slot(event.value);
             break;
         case LocalUiAction::SlotNext:
             if (0U == APP_PROFILE_SLOT_COUNT)
@@ -1109,6 +1124,96 @@ void RemoteController::handle_local_action(LocalUiAction action)
         default:
             break;
     }
+}
+
+bool RemoteController::configure_active_slot(uint8_t type_index)
+{
+    if ((active_slot_ >= APP_PROFILE_SLOT_COUNT) || (type_index > APP_GENERIC_IR_DEVICE_TYPE_COUNT))
+    {
+        return false;
+    }
+
+    flush_profile_save();
+
+    static const char *const types[] = {"tv", "set_top_box", "audio", "fan", "other"};
+    if ((0U == type_index) && slot_valid_[active_slot_] && !slot_generic_[active_slot_])
+    {
+        if (!ir_.is_learning())
+        {
+            ir_.start_learning();
+        }
+        ui_.notify("LEARN START");
+        ha_slot_state_dirty_ = true;
+        update_local_ui_context();
+        broadcast_state("state");
+        return true;
+    }
+    if ((type_index > 0U) && active_slot_is_generic())
+    {
+        GenericIrDeviceStatus status;
+        generic_.status(&status);
+        if (0 == strcmp(status.type, types[type_index - 1U]))
+        {
+            ui_.notify("设备类型未变化");
+            return true;
+        }
+    }
+
+    if (generic_.is_learning())
+    {
+        generic_.stop_learning(ir_);
+    }
+    else
+    {
+        ir_.stop_learning();
+    }
+
+    bool saved = false;
+    if (0U == type_index)
+    {
+        snprintf(g_profile_buffer,
+                 sizeof(g_profile_buffer),
+                 "{\"kind\":\"aircon_slot\",\"version\":2,\"valid\":false,\"slot\":%u}",
+                 static_cast<unsigned int>(active_slot_));
+        saved = profile_store_.save_slot_pair(app_storage::device_meta_a(active_slot_),
+                                              app_storage::device_meta_b(active_slot_),
+                                              g_profile_buffer);
+        if (saved)
+        {
+            generic_.deactivate();
+            ir_.clear_profile();
+            update_profile_slot_summary_from_json(active_slot_, g_profile_buffer);
+            ir_.start_learning();
+            ui_.notify("LEARN START");
+        }
+    }
+    else
+    {
+        saved = generic_.create_slot(active_slot_, types[type_index - 1U], profile_store_);
+        if (saved && profile_store_.load_slot_pair(app_storage::device_meta_a(active_slot_),
+                                                   app_storage::device_meta_b(active_slot_),
+                                                   g_profile_buffer,
+                                                   sizeof(g_profile_buffer)))
+        {
+            ir_.clear_profile();
+            update_profile_slot_summary_from_json(active_slot_, g_profile_buffer);
+            ui_.notify("设备类型已设置");
+        }
+    }
+
+    if (!saved)
+    {
+        (void) load_profile_from_slot(active_slot_, false);
+        ui_.notify("设备类型设置失败");
+        return false;
+    }
+
+    ha_slot_state_dirty_ = true;
+    ha_generic_state_dirty_ = true;
+    ha_.publish_state(transport_, ir_);
+    update_local_ui_context();
+    broadcast_state("state");
+    return true;
 }
 
 void RemoteController::handle_generic_action(GenericIrCommand command)
@@ -1186,10 +1291,9 @@ bool RemoteController::apply_local_ac_command(const char *json, const char *noti
     }
 
     ui_.notify(notice);
+    ha_.publish_ac_update(transport_, ir_, json);
     broadcast_state("ir_tx");
-    save_profile_to_flash();
-    ha_.publish_profile(transport_, ir_);
-    ha_.publish_state(transport_, ir_);
+    schedule_profile_save();
     return true;
 }
 
@@ -1285,6 +1389,8 @@ void RemoteController::make_diag_json(char *payload, size_t payload_size) const
              "\"wifi\":%s,\"home_assistant\":{\"enabled\":%s,"
              "\"mqtt_configured\":%s,\"discovery_published\":%s,"
              "\"subscriptions_ready\":%s,\"profile_restored\":%s,"
+             "\"ac_command_count\":%lu,\"ac_command_success_count\":%lu,"
+             "\"ac_command_error_count\":%lu,"
              "\"base_topic\":\"%s\"},"
              "\"profile_store\":{\"enabled\":%s,\"ready\":%s,\"restored\":%s,"
              "\"active_slot\":%u,\"slot_count\":%u,"
@@ -1312,6 +1418,9 @@ void RemoteController::make_diag_json(char *payload, size_t payload_size) const
              ha_status.discovery_published ? "true" : "false",
              ha_status.subscriptions_ready ? "true" : "false",
              ha_status.profile_restored ? "true" : "false",
+             static_cast<unsigned long>(ha_status.ac_command_count),
+             static_cast<unsigned long>(ha_status.ac_command_success_count),
+             static_cast<unsigned long>(ha_status.ac_command_error_count),
              ha_topic_escaped,
              profile_status.enabled ? "true" : "false",
              profile_status.ready ? "true" : "false",
@@ -1328,10 +1437,14 @@ void RemoteController::make_diag_json(char *payload, size_t payload_size) const
 
 bool RemoteController::load_profile_from_slot(uint8_t slot, bool show_notice)
 {
-    if (!profile_store_.load_slot(slot, g_profile_buffer, sizeof(g_profile_buffer)))
+    if (!profile_store_.load_slot_pair(app_storage::device_meta_a(slot),
+                                       app_storage::device_meta_b(slot),
+                                       g_profile_buffer,
+                                       sizeof(g_profile_buffer)))
     {
         clear_profile_slot_summary(slot);
         ir_.clear_profile();
+        generic_.deactivate();
         if (show_notice)
         {
             ui_.notify("SLOT EMPTY");
@@ -1347,7 +1460,7 @@ bool RemoteController::load_profile_from_slot(uint8_t slot, bool show_notice)
     {
         char type[24] = {};
         if (!app_json_get_string(g_profile_buffer, "type", type, sizeof(type)) ||
-            !generic_.set_type(type, profile_store_))
+            !generic_.load_from_slot(slot, g_profile_buffer, profile_store_))
         {
             clear_profile_slot_summary(slot);
             ir_.clear_profile();
@@ -1367,6 +1480,18 @@ bool RemoteController::load_profile_from_slot(uint8_t slot, bool show_notice)
         return true;
     }
 
+    if (app_json_get_string(g_profile_buffer, "kind", kind, sizeof(kind)) &&
+        (0 == strcmp(kind, "aircon_slot")))
+    {
+        generic_.deactivate();
+        ir_.clear_profile();
+        if (show_notice)
+        {
+            ui_.notify("请学习空调");
+        }
+        return true;
+    }
+
     char error[48];
     if (!ir_.restore_state_json(g_profile_buffer, error, sizeof(error)))
     {
@@ -1378,6 +1503,8 @@ bool RemoteController::load_profile_from_slot(uint8_t slot, bool show_notice)
         }
         return false;
     }
+
+    generic_.deactivate();
 
     if (show_notice)
     {
@@ -1392,6 +1519,8 @@ void RemoteController::select_profile_slot(uint8_t slot)
     {
         return;
     }
+
+    flush_profile_save();
 
     if (generic_.is_learning())
     {
@@ -1409,6 +1538,7 @@ void RemoteController::select_profile_slot(uint8_t slot)
     ha_.publish_profile(transport_, ir_);
     ha_.publish_state(transport_, ir_);
     ha_slot_state_dirty_ = true;
+    ha_generic_state_dirty_ = true;
 }
 
 void RemoteController::start_learning_on_slot(uint8_t slot)
@@ -1424,6 +1554,20 @@ void RemoteController::start_learning_on_slot(uint8_t slot)
         select_profile_slot(slot);
     }
 
+    if (!slot_valid_[slot])
+    {
+        ui_.notify("请先设置设备类型");
+        ha_.publish_ack(transport_, "slot_type_required");
+        return;
+    }
+    if (slot_generic_[slot])
+    {
+        ui_.notify("请选择设备按键学习");
+        ha_.publish_ack(transport_, "generic_button_required");
+        return;
+    }
+
+    flush_profile_save();
     ir_.start_learning();
     ui_.notify("LEARN SLOT");
     broadcast_ack("learn_started");
@@ -1442,7 +1586,10 @@ void RemoteController::refresh_profile_slot_summaries()
 {
     for (uint8_t slot = 0U; slot < APP_PROFILE_SLOT_COUNT; slot++)
     {
-        if (profile_store_.load_slot(slot, g_profile_buffer, sizeof(g_profile_buffer)))
+        if (profile_store_.load_slot_pair(app_storage::device_meta_a(slot),
+                                          app_storage::device_meta_b(slot),
+                                          g_profile_buffer,
+                                          sizeof(g_profile_buffer)))
         {
             update_profile_slot_summary_from_json(slot, g_profile_buffer);
         }
@@ -1456,6 +1603,20 @@ void RemoteController::refresh_profile_slot_summaries()
 void RemoteController::update_profile_slot_summary_from_json(uint8_t slot, const char *json)
 {
     char kind[24] = {};
+    if ((NULL != json) &&
+        app_json_get_string(json, "kind", kind, sizeof(kind)) &&
+        (0 == strcmp(kind, "aircon_slot")))
+    {
+        ui_.set_profile_slot_summary(slot, true, "空调未学习", false);
+        if (slot < APP_PROFILE_SLOT_COUNT)
+        {
+            slot_valid_[slot] = true;
+            slot_generic_[slot] = false;
+            snprintf(slot_protocols_[slot], sizeof(slot_protocols_[slot]), "%s", "空调未学习");
+        }
+        return;
+    }
+
     if ((NULL != json) &&
         app_json_get_string(json, "kind", kind, sizeof(kind)) &&
         (0 == strcmp(kind, "generic_device")))
@@ -1519,10 +1680,9 @@ void RemoteController::clear_profile_slot_summary(uint8_t slot)
     }
 }
 
-bool RemoteController::save_generic_to_active_slot()
+bool RemoteController::refresh_generic_active_slot_summary()
 {
-    if ((active_slot_ >= APP_PROFILE_SLOT_COUNT) ||
-        !generic_.save_to_slot(active_slot_, profile_store_))
+    if ((active_slot_ >= APP_PROFILE_SLOT_COUNT) || !active_slot_is_generic())
     {
         return false;
     }
@@ -1569,12 +1729,17 @@ bool RemoteController::parse_slot_number(const char *value, uint8_t *slot) const
 
     for (const char *p = value; '\0' != *p; p++)
     {
-        if ((*p >= '1') && (*p <= '9'))
+        if ((*p >= '0') && (*p <= '9'))
         {
-            const uint8_t parsed_slot = static_cast<uint8_t>(*p - '1');
-            if (parsed_slot < APP_PROFILE_SLOT_COUNT)
+            uint32_t number = 0U;
+            while ((*p >= '0') && (*p <= '9'))
             {
-                *slot = parsed_slot;
+                number = (number * 10U) + static_cast<uint32_t>(*p - '0');
+                p++;
+            }
+            if ((number >= 1U) && (number <= APP_PROFILE_SLOT_COUNT))
+            {
+                *slot = static_cast<uint8_t>(number - 1U);
                 return true;
             }
             return false;
@@ -1622,6 +1787,19 @@ void RemoteController::publish_ha_generic_state_if_needed(bool force)
     {
         GenericIrDeviceStatus status;
         generic_.status(&status);
+        if (!active_slot_is_generic())
+        {
+            memset(&status, 0, sizeof(status));
+            snprintf(status.type, sizeof(status.type), "%s", "aircon");
+            snprintf(status.type_label,
+                     sizeof(status.type_label),
+                     "%s",
+                     slot_valid_[active_slot_] ? "空调" : "未设置");
+            snprintf(status.device_name,
+                     sizeof(status.device_name),
+                     "%s",
+                     slot_valid_[active_slot_] ? "空调" : "未设置");
+        }
         ha_generic_state_dirty_ = !ha_.publish_generic_state(transport_, status);
     }
 }
@@ -1666,7 +1844,10 @@ bool RemoteController::load_wifi_config(char *ssid, size_t ssid_size, char *pass
 
     ssid[0] = '\0';
     password[0] = '\0';
-    if (!profile_store_.load_slot(APP_WIFI_CONFIG_SLOT, g_profile_buffer, sizeof(g_profile_buffer)))
+    if (!profile_store_.load_slot_pair(APP_WIFI_CONFIG_SLOT_A,
+                                       APP_WIFI_CONFIG_SLOT_B,
+                                       g_profile_buffer,
+                                       sizeof(g_profile_buffer)))
     {
         return false;
     }
@@ -1709,7 +1890,9 @@ void RemoteController::save_wifi_config(const char *ssid, const char *password)
              ssid_escaped,
              password_escaped);
 
-    (void) profile_store_.save_slot(APP_WIFI_CONFIG_SLOT, g_profile_buffer);
+    (void) profile_store_.save_slot_pair(APP_WIFI_CONFIG_SLOT_A,
+                                         APP_WIFI_CONFIG_SLOT_B,
+                                         g_profile_buffer);
 }
 
 void RemoteController::save_wifi_config_from_transport()
@@ -1722,31 +1905,58 @@ void RemoteController::save_wifi_config_from_transport()
     }
 }
 
-void RemoteController::save_profile_to_flash()
+void RemoteController::schedule_profile_save()
 {
-    AirconStatus status;
-    ir_.status(&status);
-    if (!status.valid)
+    profile_save_pending_ = true;
+    profile_save_due_ms_ = millis() + kProfileSaveDelayMs;
+}
+
+void RemoteController::flush_profile_save()
+{
+    if (!profile_save_pending_)
     {
         return;
     }
 
-    ir_.profile_json(g_profile_buffer, sizeof(g_profile_buffer));
-    trim_line(g_profile_buffer);
-    if (profile_store_.save_slot(active_slot_, g_profile_buffer))
+    profile_save_pending_ = false;
+    save_profile_to_flash();
+    ha_.publish_profile(transport_, ir_);
+    ha_.publish_state(transport_, ir_);
+}
+
+void RemoteController::save_profile_to_flash()
+{
+    AirconStatus status;
+    ir_.status(&status);
+    if (!status.valid || (active_slot_ >= APP_PROFILE_SLOT_COUNT) ||
+        slot_generic_[active_slot_])
+    {
+        return;
+    }
+
+    // The learned profile is already usable in RAM.  Update the runtime slot
+    // metadata before touching flash so a persistence failure cannot make HA
+    // reject a valid air-conditioner command during the current boot.
+    const bool summary_changed = !slot_valid_[active_slot_] ||
+                                 slot_generic_[active_slot_] ||
+                                 (0 != strcmp(slot_protocols_[active_slot_], status.protocol));
+    if (summary_changed)
     {
         ui_.set_profile_slot_summary(active_slot_, true, status.protocol, false);
-        if (active_slot_ < APP_PROFILE_SLOT_COUNT)
-        {
-            slot_valid_[active_slot_] = true;
-            slot_generic_[active_slot_] = false;
-            snprintf(slot_protocols_[active_slot_],
-                     sizeof(slot_protocols_[active_slot_]),
-                     "%s",
-                     status.protocol);
-        }
+        slot_valid_[active_slot_] = true;
+        slot_generic_[active_slot_] = false;
+        snprintf(slot_protocols_[active_slot_],
+                 sizeof(slot_protocols_[active_slot_]),
+                 "%s",
+                 status.protocol);
         ha_slot_state_dirty_ = true;
     }
+
+    ir_.profile_json(g_profile_buffer, sizeof(g_profile_buffer));
+    trim_line(g_profile_buffer);
+    (void) profile_store_.save_slot_pair(app_storage::device_meta_a(active_slot_),
+                                         app_storage::device_meta_b(active_slot_),
+                                         g_profile_buffer);
 }
 
 void RemoteController::broadcast_state(const char *kind)

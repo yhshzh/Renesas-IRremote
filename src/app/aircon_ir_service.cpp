@@ -388,6 +388,8 @@ bool AirconIrService::poll()
 }
 
 bool AirconIrService::command_profile_json(const char *key,
+                                           uint8_t logical_slot,
+                                           uint32_t generation,
                                            char *out,
                                            size_t out_size,
                                            char *error,
@@ -412,8 +414,11 @@ bool AirconIrService::command_profile_json(const char *key,
     int written = snprintf(out,
                            out_size,
                            "{\"kind\":\"ir_command\",\"version\":1,\"valid\":true,"
+                           "\"slot\":%u,\"generation\":%lu,"
                            "\"key\":\"%s\",\"protocol\":\"%s\",\"bits\":%u,"
                            "\"value\":\"%s\",\"hz\":%u,\"raw\":\"",
+                           static_cast<unsigned int>(logical_slot),
+                           static_cast<unsigned long>(generation),
                            key,
                            protocol.c_str(),
                            static_cast<unsigned int>(command_bits_),

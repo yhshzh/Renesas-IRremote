@@ -108,10 +108,11 @@ ra4m2_ir/<short_id>/status = online/offline
 - `switch` 实体：`学习红外`，用于在 HA 中开始/停止学习
 - `select` 实体：`左右扫风`
 - `button` 实体：`同步状态`、`重连 WiFi`、`重启配网`
-- 通用设备实体：设备类型下拉框、设备名称、`新增按键`、最多 20 个动态发送
-  按钮及对应的按键名称输入框，以及已学习按键和学习状态传感器
-- 槽位实体：`当前槽位` 下拉选择、`学习槽位1` 到 `学习槽位4` 按钮、
-  `槽位1协议` 到 `槽位4协议`、`槽位数量` 和 `槽位学习中` 诊断状态。每个
+- 设备实体：当前槽位设备类型下拉框（空调、电视、机顶盒、音响、风扇、其他）、
+  设备名称、`新增按键`、最多 30 个动态发送按钮及对应的按键名称输入框，
+  以及已学习按键、学习状态和最后操作传感器
+- 槽位实体：`当前槽位` 下拉选择、`学习槽位1` 到 `学习槽位20` 按钮、
+  `槽位1协议` 到 `槽位20协议`、`槽位数量` 和 `槽位学习中` 诊断状态。每个
   槽位协议传感器对空调显示协议名，对通用设备显示设备名称；未配置时显示
   `未学习`
 - 诊断实体：`已学习遥控器`、`红外协议`、`最后红外帧`、`WiFi 地址`、
@@ -132,8 +133,8 @@ HA 命令 topic：
 <base>/action/sync/set        PRESS
 <base>/action/wifi_reset/set  PRESS
 <base>/action/ble_reset/set   PRESS
-<base>/profile/active_slot/set      槽位1|槽位2|槽位3|槽位4
-<base>/profile/slot/<n>/learn/set   PRESS，其中 n=1..4
+<base>/profile/active_slot/set      槽位1..槽位20
+<base>/profile/slot/<n>/learn/set   PRESS，其中 n=1..20，仅用于空调槽位
 <base>/device/type/set              电视|机顶盒|音响|风扇|其他
 <base>/device/command/<key>/send    PRESS
 <base>/device/command/<key>/learn   PRESS
@@ -171,33 +172,47 @@ HA 命令 topic：
 <base>/profile/slot_learning/state
 <base>/profile/slot/<n>/protocol/state
 <base>/device/type/state
+<base>/device/name/state
 <base>/device/learned_count/state
 <base>/device/learned/state
 <base>/device/learning/state
-<base>/device/command/<key>/learned
-<base>/device/command/<key>/protocol
+<base>/device/last_action/state
+<base>/device/button/<n>/learned
+<base>/device/button/<n>/protocol
+<base>/device/button/<n>/name/state
 <base>/event
 <base>/error
 ```
+
+命令执行和红外发射优先完成；与本次操作直接相关的状态会立即回写，其余最新
+快照由主循环逐条发布。每轮最多发布一个后台 topic，有新 MQTT 控制包时暂停
+后台发布，新操作会覆盖尚未发完的旧快照，避免状态积压阻塞 OLED 和红外接收。
 
 `<base>/ac/1/profile` 是固件发布的 retained profile，内容是扁平的
 `ac_profile` JSON。学习成功、HA 控制成功、BLE/TCP 控制成功后都会更新它，
 同时也会写入板载 W25Q64。如果收到的 retained profile 中 `valid=false`，
 固件会清空当前内存中的空调 profile 并发布状态，不会发射红外。
 
-本地 W25Q64 从末尾向前分配独立的 4KB sector：
+本地 W25Q64 从末尾向前分配独立的 4KB sector。新版布局保留旧版区域并为
+20 个逻辑设备槽位分配固定的 32-sector 块：
 
 ```text
-slot 0..3: 设备槽位 1..4，可保存空调 profile 或通用设备类型/名称
-slot 4:    WiFi 配置
-slot 5:    通用设备类型
-slot 6..55: 电视、机顶盒、音响、风扇、其他设备各自原有的按键 1..10
-slot 56..60: 五类通用设备的设备名称和按键名称
-slot 61..110: 五类通用设备新增的按键 11..20
-slot n offset: 0x007FF000 - n * 0x1000
+layout index 0..110:   旧版数据，只在首次升级迁移时读取
+layout index 111..112: 新版布局 A/B 标记
+layout index 113..114: WiFi 配置 A/B
+layout index 115..127: 预留
+layout index 128..767: 20 个设备槽位，每槽位 32 个 sector
+
+device base = 128 + logical_slot * 32
+base + 0..1: 设备描述或空调 profile A/B
+base + 2..31: 通用设备按键 1..30
+layout index n offset: 0x007FF000 - n * 0x1000
 ```
 
-每个 sector 内保存 `magic/version/sequence/length/crc32 + JSON`。板子
+每个 sector 内保存 `magic/version/sequence/length/crc32 + JSON`。设备描述和
+空调 profile 使用 A/B 交替写入；通用设备按键地址包含逻辑槽位号，因此两个
+电视槽位不会再共享或覆盖按键。首次运行新版固件时会先把旧槽位 1..4 迁移到
+新版独立区域，迁移完成标记最后写入，过程中断电后可以重新执行。板子
 启动时会先从 W25Q64 恢复 profile；如果 broker 里还有 retained profile，
 重连 MQTT 后也会订阅 `<base>/ac/1/profile` 并恢复/回写本地 flash。恢复
 profile 只更新内部状态，不会发射红外，因此重启后可以在 Home Assistant 和
@@ -206,21 +221,22 @@ profile 只更新内部状态，不会发射红外，因此重启后可以在 Ho
 ## OLED 本机 UI
 
 本机 OLED UI 使用 `third_party/oled-ui-astra` 实现，和 Home Assistant 共享
-空调状态、通用设备类型和已学习按键状态：
+空调全部属性、当前槽位与类型、学习状态、通用设备按键名称/协议和最后操作：
 
 - 主界面是横向磁贴菜单：`空调`、`设备`、`槽位`、`联网`、`更多`，磁贴标题
   会随当前温度、通用设备已学习按键数、槽位和联网状态动态变化。
 - `Select`：固定移动到上一项。
 - `OK/Confirm`：短按执行当前命令或进入当前页面，长按返回上一级页面。
 - `Back`：固定移动到下一项。
-- `空调` 页面显示当前槽位、学习状态、开关、温度、模式、风速、上下/左右
-  摆风和同步。
-- `设备` 页面可选择电视、机顶盒、音响、风扇或其他设备，最多逐个学习 20
-  个按键；学习一个按键后立即增加一项，名称可由 HA 修改。
-- `槽位` 页面可保存空调或通用设备。第一次确认切换槽位，再次确认始终开始或
-  停止空调学习，因此也可以用新的空调学习结果覆盖误设为通用设备的槽位。
-  电视、机顶盒、音响、风扇和其他设备的按键学习统一在 `设备` 页面进行；
-  对非通用设备槽位，需先确认 `设备类型`，明确将当前槽位设为通用设备槽位。
+- `空调` 页面显示当前槽位、开关、温度、模式、风速、上下/左右摆风和同步，
+  不再提供学习入口。
+- `设备` 页面只读显示当前通用设备类型，最多逐个学习 30 个按键；类型不能在
+  此页面修改，学习一个按键后立即增加一项，名称可由 HA 修改。
+- `槽位` 页面包含 20 个槽位。第一次确认切换槽位，再次确认进入设备类型页；
+  类型页可明确选择空调、电视、机顶盒、音响、风扇或其他，并要求再次确认。
+  选择与当前相同的类型不会清空数据；更换设备类型会创建新的设备代次，使旧
+  按键立即失效。空调类型第二次确认后立即开始学习，再次确认当前槽位可停止；
+  其他设备按键仍在 `设备` 页面逐个学习，槽位选择本身不会写入或覆盖设备数据。
 - `联网` 页面显示 WiFi/MQTT/Home Assistant/BLE 状态，并提供同步、WiFi
   重置和 BLE 重置。
 - `更多` 页面提供 `turbo`、`quiet`、`econo`、
@@ -326,7 +342,8 @@ Assistant 使用的中文名称。学习和发送通用设备按键：
 ```
 
 `key` 支持 `power`、`mute`、`volume_up`、`volume_down`、`channel_up`、
-`channel_down`、`up`、`down`、`ok`、`back`。学习成功后，识别出的协议、
+`channel_down`、`up`、`down`、`ok`、`back`，以及 `button_11` 到
+`button_30`。学习成功后，识别出的协议、
 数值和原始波形会一起保存；发送时可在协议发送失败时回退到原始波形。
 
 开始学习一帧红外：

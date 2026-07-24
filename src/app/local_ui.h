@@ -27,54 +27,12 @@ enum class LocalUiAction
     CleanToggle,
     BeepToggle,
     IFeelToggle,
-    GenericTypeNext,
     GenericLearnNew,
-    GenericPower,
-    GenericMute,
-    GenericVolumeUp,
-    GenericVolumeDown,
-    GenericChannelUp,
-    GenericChannelDown,
-    GenericUp,
-    GenericDown,
-    GenericOk,
-    GenericBack,
-    GenericButton11,
-    GenericButton12,
-    GenericButton13,
-    GenericButton14,
-    GenericButton15,
-    GenericButton16,
-    GenericButton17,
-    GenericButton18,
-    GenericButton19,
-    GenericButton20,
-    GenericLearnPower,
-    GenericLearnMute,
-    GenericLearnVolumeUp,
-    GenericLearnVolumeDown,
-    GenericLearnChannelUp,
-    GenericLearnChannelDown,
-    GenericLearnUp,
-    GenericLearnDown,
-    GenericLearnOk,
-    GenericLearnBack,
-    GenericLearnButton11,
-    GenericLearnButton12,
-    GenericLearnButton13,
-    GenericLearnButton14,
-    GenericLearnButton15,
-    GenericLearnButton16,
-    GenericLearnButton17,
-    GenericLearnButton18,
-    GenericLearnButton19,
-    GenericLearnButton20,
-    StartLearning,
+    GenericSend,
+    GenericLearn,
     StopLearning,
-    SelectSlot1,
-    SelectSlot2,
-    SelectSlot3,
-    SelectSlot4,
+    SelectSlot,
+    ConfigureSlotType,
     SlotNext,
     SlotPrevious,
     ReloadSlot,
@@ -83,6 +41,12 @@ enum class LocalUiAction
     ResetMqtt,
     StartWifiProvisioning,
     BroadcastState,
+};
+
+struct LocalUiEvent
+{
+    LocalUiAction action;
+    uint8_t value;
 };
 
 class LocalUi
@@ -95,7 +59,7 @@ public:
     void set_profile_slot_summary(uint8_t slot, bool valid, const char *summary, bool generic = false);
     void set_home_assistant_status(const HomeAssistantStatus &status);
     void set_generic_device_status(const GenericIrDeviceStatus &status);
-    LocalUiAction poll(const AirconIrService &ir, const EspAtTransport &transport);
+    void poll(const AirconIrService &ir, const EspAtTransport &transport, LocalUiEvent *event);
     void notify(const char *message);
     void diagnostics_json(char *out, size_t out_size) const;
 

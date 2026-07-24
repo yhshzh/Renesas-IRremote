@@ -23,6 +23,13 @@ namespace
 {
 const uint32_t kInitialMqttConnectDelayMs = 3000U;
 const uint32_t kMqttReconnectDelayMs = 15000U;
+const uint32_t kSubscriptionRetryDelayMs = 5000U;
+const uint32_t kAcStateSettleDelayMs = 500U;
+const uint8_t kAcStateTopicCount = 22U;
+const uint8_t kSlotStateFixedTopicCount = 3U;
+const uint16_t kGenericStateFixedTopicCount = 6U;
+const uint8_t kGenericDiscoveryTopicCount = APP_GENERIC_IR_COMMAND_COUNT * 2U;
+const uint8_t kPublishLaneCount = 4U;
 
 const char *const kBoolFields[] = {"quiet", "turbo", "econo", "light", "filter", "clean", "beep", "ifeel"};
 const char *const kBoolIcons[] = {"mdi:volume-off", "mdi:fan-speed-3", "mdi:leaf", "mdi:lightbulb",
@@ -161,18 +168,33 @@ const char *ac_swingh_mode(const char *value)
     return value;
 }
 
-void publish_string(EspAtTransport &transport, const char *topic, const char *payload, bool retain)
+bool publish_string(EspAtTransport &transport, const char *topic, const char *payload, bool retain)
 {
     const bool published = transport.mqtt_publish(topic, (NULL == payload) ? "" : payload, retain);
     if (g_track_publish_result && !published)
     {
         g_publish_result = false;
     }
+    return published;
 }
 
-void publish_bool_state(EspAtTransport &transport, const char *topic, bool value)
+bool publish_bool_state(EspAtTransport &transport, const char *topic, bool value)
 {
-    publish_string(transport, topic, on_off(value), true);
+    return publish_string(transport, topic, on_off(value), true);
+}
+
+bool generic_discovery_matches(const GenericIrDeviceStatus &left,
+                               const GenericIrDeviceStatus &right)
+{
+    for (uint8_t i = 0U; i < APP_GENERIC_IR_COMMAND_COUNT; i++)
+    {
+        if ((left.command_valid[i] != right.command_valid[i]) ||
+            (0 != strcmp(left.command_names[i], right.command_names[i])))
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 void make_device_json(char *out, size_t out_size)
@@ -457,7 +479,33 @@ HomeAssistantBridge::HomeAssistantBridge() :
     subscriptions_ready_(false),
     profile_restored_(false),
     next_mqtt_connect_ms_(0U),
-    last_mqtt_status_version_(0U)
+    next_subscription_attempt_ms_(0U),
+    last_mqtt_status_version_(0U),
+    ac_command_count_(0U),
+    ac_command_success_count_(0U),
+    ac_command_error_count_(0U),
+    pending_ac_status_(),
+    pending_ac_state_json_(),
+    pending_wifi_ip_(),
+    pending_mqtt_connected_(false),
+    pending_ac_state_due_ms_(0U),
+    pending_ac_state_index_(0U),
+    pending_ac_state_(false),
+    pending_slot_active_(0U),
+    pending_slot_count_(0U),
+    pending_slot_learning_(false),
+    pending_slot_valid_(),
+    pending_slot_protocols_(),
+    pending_slot_state_index_(0U),
+    pending_slot_state_(false),
+    pending_generic_status_(),
+    discovered_generic_status_(),
+    pending_generic_state_index_(0U),
+    pending_generic_discovery_index_(0U),
+    pending_generic_state_(false),
+    pending_generic_discovery_(false),
+    generic_discovery_initialized_(false),
+    next_publish_lane_(0U)
 {
 }
 
@@ -484,6 +532,7 @@ void HomeAssistantBridge::poll(EspAtTransport &transport, AirconIrService &ir)
     if (mqtt_status_version != last_mqtt_status_version_)
     {
         last_mqtt_status_version_ = mqtt_status_version;
+        next_subscription_attempt_ms_ = 0U;
         if (!transport.mqtt_connected())
         {
             mqtt_configured_ = false;
@@ -501,16 +550,60 @@ void HomeAssistantBridge::poll(EspAtTransport &transport, AirconIrService &ir)
         return;
     }
 
-    if (!subscriptions_ready_)
+    const uint32_t now = millis();
+    if (!subscriptions_ready_ &&
+        (0U == next_subscription_attempt_ms_ ||
+         static_cast<int32_t>(now - next_subscription_attempt_ms_) >= 0))
     {
         subscribe_commands(transport);
+        if (!subscriptions_ready_)
+        {
+            next_subscription_attempt_ms_ = now + kSubscriptionRetryDelayMs;
+        }
     }
 
     if (!discovery_published_)
     {
         publish_availability(transport, true);
         publish_discovery(transport);
+        if (!discovery_published_)
+        {
+            return;
+        }
         publish_state(transport, ir);
+    }
+
+    if (transport.has_pending_packet())
+    {
+        return;
+    }
+
+    for (uint8_t lane_offset = 0U; lane_offset < kPublishLaneCount; lane_offset++)
+    {
+        const uint8_t lane = static_cast<uint8_t>((next_publish_lane_ + lane_offset) % kPublishLaneCount);
+        bool attempted = false;
+        switch (lane)
+        {
+            case 0U:
+                attempted = publish_next_ac_state(transport);
+                break;
+            case 1U:
+                attempted = publish_next_slot_state(transport);
+                break;
+            case 2U:
+                attempted = publish_next_generic_state(transport);
+                break;
+            case 3U:
+                attempted = publish_next_generic_discovery(transport);
+                break;
+            default:
+                break;
+        }
+        if (attempted)
+        {
+            next_publish_lane_ = static_cast<uint8_t>((lane + 1U) % kPublishLaneCount);
+            return;
+        }
     }
 }
 
@@ -538,78 +631,125 @@ void HomeAssistantBridge::publish_state(EspAtTransport &transport, const AirconI
         return;
     }
 
-    ir.state_json(g_ha_scratch.state_json, sizeof(g_ha_scratch.state_json), "state");
-    trim_line(g_ha_scratch.state_json);
+    ir.state_json(pending_ac_state_json_, sizeof(pending_ac_state_json_), "state");
+    trim_line(pending_ac_state_json_);
+    ir.status(&pending_ac_status_);
+
+    TransportStatus network_status;
+    transport.status(&network_status);
+    snprintf(pending_wifi_ip_,
+             sizeof(pending_wifi_ip_),
+             "%s",
+             ('\0' == network_status.station_ip[0]) ? "unknown" : network_status.station_ip);
+    pending_mqtt_connected_ = network_status.mqtt_connected;
+    pending_ac_state_due_ms_ = millis();
+    pending_ac_state_index_ = 0U;
+    pending_ac_state_ = true;
+}
+
+void HomeAssistantBridge::publish_ac_update(EspAtTransport &transport,
+                                            const AirconIrService &ir,
+                                            const char *command_json)
+{
+    if (!should_enable() || !transport.mqtt_connected() || (NULL == command_json))
+    {
+        return;
+    }
 
     AirconStatus status;
     ir.status(&status);
+    bool published = false;
+    bool bool_value = false;
+    float float_value = 0.0f;
+    char string_value[32] = {};
 
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/state");
-    publish_string(transport, g_ha_scratch.topic, g_ha_scratch.state_json, true);
-
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/attributes");
-    publish_string(transport, g_ha_scratch.topic, g_ha_scratch.state_json, true);
-
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/mode/state");
-    if (!status.valid || !status.power || (0 == strcmp(status.mode, "off")))
+    const bool has_power = app_json_get_bool(command_json, "power", &bool_value);
+    const bool has_mode = app_json_get_string(command_json, "mode", string_value, sizeof(string_value));
+    if (has_power || has_mode)
     {
-        publish_string(transport, g_ha_scratch.topic, "off", true);
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/mode/state");
+        if (!status.valid || !status.power || (0 == strcmp(status.mode, "off")))
+        {
+            publish_string(transport, g_ha_scratch.topic, "off", true);
+        }
+        else if (0 == strcmp(status.mode, "fan"))
+        {
+            publish_string(transport, g_ha_scratch.topic, "fan_only", true);
+        }
+        else
+        {
+            publish_string(transport, g_ha_scratch.topic, status.mode, true);
+        }
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/power/state");
+        publish_bool_state(transport, g_ha_scratch.topic, status.valid && status.power);
+        published = true;
     }
-    else if (0 == strcmp(status.mode, "fan"))
+
+    if (app_json_get_float(command_json, "degrees", &float_value))
     {
-        publish_string(transport, g_ha_scratch.topic, "fan_only", true);
+        snprintf(g_ha_scratch.payload,
+                 sizeof(g_ha_scratch.payload),
+                 "%d",
+                 static_cast<int>(status.degrees + 0.5f));
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/temperature/state");
+        publish_string(transport, g_ha_scratch.topic, g_ha_scratch.payload, true);
+        published = true;
+    }
+    if (app_json_get_string(command_json, "fanspeed", string_value, sizeof(string_value)))
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/fan/state");
+        publish_string(transport, g_ha_scratch.topic, ha_fan_mode(status.fanspeed), true);
+        published = true;
+    }
+    if (app_json_get_string(command_json, "swingv", string_value, sizeof(string_value)))
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/swingv/state");
+        publish_string(transport, g_ha_scratch.topic, ha_swingv_mode(status.swingv), true);
+        published = true;
+    }
+    if (app_json_get_string(command_json, "swingh", string_value, sizeof(string_value)))
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/swingh/state");
+        publish_string(transport, g_ha_scratch.topic, ha_swingh_mode(status.swingh), true);
+        published = true;
+    }
+
+    const char *const bool_fields[] = {"quiet", "turbo", "econo", "light", "filter", "clean", "beep", "ifeel"};
+    const bool bool_states[] = {status.quiet, status.turbo, status.econo, status.light,
+                                status.filter, status.clean, status.beep, status.ifeel};
+    for (size_t i = 0U; i < (sizeof(bool_fields) / sizeof(bool_fields[0])); i++)
+    {
+        if (!app_json_get_bool(command_json, bool_fields[i], &bool_value))
+        {
+            continue;
+        }
+
+        char suffix[48];
+        snprintf(suffix, sizeof(suffix), "ac/1/%s/state", bool_fields[i]);
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), suffix);
+        publish_bool_state(transport, g_ha_scratch.topic, bool_states[i]);
+        published = true;
+    }
+
+    // apply_state_json() has already completed exactly one IR transmission at
+    // this point.  Only acknowledge the fields changed by this command here;
+    // starting a full MQTT snapshot immediately after every IR command keeps
+    // the transport continuously busy and can delay the next real control
+    // operation.  The controller schedules the complete snapshot after its
+    // short coalesced profile-save window.
+    if (!published)
+    {
+        publish_state(transport, ir);
     }
     else
     {
-        publish_string(transport, g_ha_scratch.topic, status.mode, true);
+        // Refresh any older queued snapshot immediately, but leave a short
+        // quiet window before draining it.  The changed command topic above is
+        // already current, and another HA/local operation can now transmit IR
+        // without competing with a burst of background state publishes.
+        publish_state(transport, ir);
+        pending_ac_state_due_ms_ = millis() + kAcStateSettleDelayMs;
     }
-
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/power/state");
-    publish_bool_state(transport, g_ha_scratch.topic, status.valid && status.power);
-
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/temperature/state");
-    snprintf(g_ha_scratch.payload, sizeof(g_ha_scratch.payload), "%d", static_cast<int>(status.degrees + 0.5f));
-    publish_string(transport, g_ha_scratch.topic, g_ha_scratch.payload, true);
-
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/fan/state");
-    publish_string(transport, g_ha_scratch.topic, ha_fan_mode(status.fanspeed), true);
-
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/swingv/state");
-    publish_string(transport, g_ha_scratch.topic, ha_swingv_mode(status.swingv), true);
-
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/swingh/state");
-    publish_string(transport, g_ha_scratch.topic, ha_swingh_mode(status.swingh), true);
-
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/quiet/state");
-    publish_bool_state(transport, g_ha_scratch.topic, status.quiet);
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/turbo/state");
-    publish_bool_state(transport, g_ha_scratch.topic, status.turbo);
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/econo/state");
-    publish_bool_state(transport, g_ha_scratch.topic, status.econo);
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/light/state");
-    publish_bool_state(transport, g_ha_scratch.topic, status.light);
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/filter/state");
-    publish_bool_state(transport, g_ha_scratch.topic, status.filter);
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/clean/state");
-    publish_bool_state(transport, g_ha_scratch.topic, status.clean);
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/beep/state");
-    publish_bool_state(transport, g_ha_scratch.topic, status.beep);
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/ifeel/state");
-    publish_bool_state(transport, g_ha_scratch.topic, status.ifeel);
-
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "learn/state");
-    publish_bool_state(transport, g_ha_scratch.topic, status.learning);
-
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/profile_valid/state");
-    publish_bool_state(transport, g_ha_scratch.topic, status.valid);
-
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/protocol/state");
-    publish_string(transport, g_ha_scratch.topic, status.protocol, true);
-
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/last_frame/state");
-    publish_string(transport, g_ha_scratch.topic, status.frame_protocol, true);
-
-    publish_network_state(transport);
 }
 
 void HomeAssistantBridge::publish_profile(EspAtTransport &transport, const AirconIrService &ir)
@@ -637,105 +777,36 @@ void HomeAssistantBridge::publish_slot_state(EspAtTransport &transport,
         return;
     }
 
-    const uint8_t bounded_slot = (slot_count > 0U && active_slot < slot_count) ? active_slot : 0U;
-    snprintf(g_ha_scratch.payload,
-             sizeof(g_ha_scratch.payload),
-             "槽位%u",
-             static_cast<unsigned int>(bounded_slot + 1U));
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "profile/active_slot/state");
-    publish_string(transport, g_ha_scratch.topic, g_ha_scratch.payload, true);
-
-    snprintf(g_ha_scratch.payload,
-             sizeof(g_ha_scratch.payload),
-             "%u",
-             static_cast<unsigned int>(slot_count));
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "profile/slot_count/state");
-    publish_string(transport, g_ha_scratch.topic, g_ha_scratch.payload, true);
-
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "profile/slot_learning/state");
-    publish_bool_state(transport, g_ha_scratch.topic, learning);
-
-    for (uint8_t slot = 0U; slot < slot_count; slot++)
+    pending_slot_count_ = (slot_count <= APP_PROFILE_SLOT_COUNT) ?
+                          slot_count : APP_PROFILE_SLOT_COUNT;
+    pending_slot_active_ = (pending_slot_count_ > 0U && active_slot < pending_slot_count_) ?
+                           active_slot : 0U;
+    pending_slot_learning_ = learning;
+    for (uint8_t slot = 0U; slot < APP_PROFILE_SLOT_COUNT; slot++)
     {
-        snprintf(g_ha_scratch.topic,
-                 sizeof(g_ha_scratch.topic),
-                 "%s/profile/slot/%u/protocol/state",
-                 APP_MQTT_BASE_TOPIC,
-                 static_cast<unsigned int>(slot + 1U));
-        const bool valid = (NULL != slot_valid) && slot_valid[slot];
-        const char *protocol = (valid && (NULL != slot_protocols) && ('\0' != slot_protocols[slot][0])) ?
-                               slot_protocols[slot] :
-                               "未学习";
-        publish_string(transport, g_ha_scratch.topic, protocol, true);
+        pending_slot_valid_[slot] = (slot < pending_slot_count_) &&
+                                    (NULL != slot_valid) && slot_valid[slot];
+        snprintf(pending_slot_protocols_[slot],
+                 sizeof(pending_slot_protocols_[slot]),
+                 "%s",
+                 (slot < pending_slot_count_ && NULL != slot_protocols) ?
+                 slot_protocols[slot] : "");
     }
+    pending_slot_state_index_ = 0U;
+    pending_slot_state_ = true;
 }
 
 void HomeAssistantBridge::publish_generic_discovery(EspAtTransport &transport,
                                                     const GenericIrDeviceStatus &status)
 {
-    make_device_json(g_ha_scratch.device_json, sizeof(g_ha_scratch.device_json));
-    make_topic(g_ha_scratch.availability_topic, sizeof(g_ha_scratch.availability_topic), "status");
-
-    for (uint8_t i = 0U; i < APP_GENERIC_IR_COMMAND_COUNT; i++)
+    (void) transport;
+    const bool desired_changed = !generic_discovery_matches(pending_generic_status_, status);
+    const bool published_changed = !generic_discovery_initialized_ ||
+                                   !generic_discovery_matches(discovered_generic_status_, status);
+    if (published_changed && (!pending_generic_discovery_ || desired_changed))
     {
-        snprintf(g_ha_scratch.object_id,
-                 sizeof(g_ha_scratch.object_id),
-                 "%s_device_button_%u",
-                 APP_HA_AC1_OBJECT_ID,
-                 static_cast<unsigned int>(i + 1U));
-        if (!status.command_valid[i])
-        {
-            remove_discovery(transport, "button", g_ha_scratch.object_id);
-            snprintf(g_ha_scratch.object_id,
-                     sizeof(g_ha_scratch.object_id),
-                     "%s_device_button_%u_name",
-                     APP_HA_AC1_OBJECT_ID,
-                     static_cast<unsigned int>(i + 1U));
-            remove_discovery(transport, "text", g_ha_scratch.object_id);
-            continue;
-        }
-
-        const char *button_name = ('\0' != status.command_names[i][0]) ?
-                                  status.command_names[i] :
-                                  GenericIrDeviceService::command_label(static_cast<GenericIrCommand>(i));
-        snprintf(g_ha_scratch.command_topic,
-                 sizeof(g_ha_scratch.command_topic),
-                 "%s/device/button/%u/send",
-                 APP_MQTT_BASE_TOPIC,
-                 static_cast<unsigned int>(i + 1U));
-        publish_button_discovery(transport,
-                                 g_ha_scratch.object_id,
-                                 button_name,
-                                 g_ha_scratch.command_topic,
-                                 g_ha_scratch.availability_topic,
-                                 "mdi:remote",
-                                 NULL,
-                                 g_ha_scratch.device_json);
-
-        snprintf(g_ha_scratch.object_id,
-                 sizeof(g_ha_scratch.object_id),
-                 "%s_device_button_%u_name",
-                 APP_HA_AC1_OBJECT_ID,
-                 static_cast<unsigned int>(i + 1U));
-        snprintf(g_ha_scratch.name, sizeof(g_ha_scratch.name), "%s 名称", button_name);
-        snprintf(g_ha_scratch.command_topic,
-                 sizeof(g_ha_scratch.command_topic),
-                 "%s/device/button/%u/name/set",
-                 APP_MQTT_BASE_TOPIC,
-                 static_cast<unsigned int>(i + 1U));
-        snprintf(g_ha_scratch.state_topic,
-                 sizeof(g_ha_scratch.state_topic),
-                 "%s/device/button/%u/name/state",
-                 APP_MQTT_BASE_TOPIC,
-                 static_cast<unsigned int>(i + 1U));
-        publish_text_discovery(transport,
-                               g_ha_scratch.object_id,
-                               g_ha_scratch.name,
-                               g_ha_scratch.command_topic,
-                               g_ha_scratch.state_topic,
-                               g_ha_scratch.availability_topic,
-                               "mdi:form-textbox",
-                               g_ha_scratch.device_json);
+        pending_generic_discovery_index_ = 0U;
+        pending_generic_discovery_ = true;
     }
 }
 
@@ -747,34 +818,298 @@ bool HomeAssistantBridge::publish_generic_state(EspAtTransport &transport,
         return false;
     }
 
-    g_publish_result = true;
-    g_track_publish_result = true;
     publish_generic_discovery(transport, status);
+    memcpy(&pending_generic_status_, &status, sizeof(pending_generic_status_));
+    pending_generic_state_index_ = 0U;
+    pending_generic_state_ = true;
+    return true;
+}
 
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "device/type/state");
-    publish_string(transport,
-                   g_ha_scratch.topic,
-                   ('\0' != status.type_label[0]) ? status.type_label : "其他",
-                   true);
-
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "device/name/state");
-    publish_string(transport,
-                   g_ha_scratch.topic,
-                   ('\0' != status.device_name[0]) ? status.device_name : status.type_label,
-                   true);
-
-    snprintf(g_ha_scratch.payload,
-             sizeof(g_ha_scratch.payload),
-             "%u",
-             static_cast<unsigned int>(status.learned_count));
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "device/learned_count/state");
-    publish_string(transport, g_ha_scratch.topic, g_ha_scratch.payload, true);
-
-    g_ha_scratch.payload[0] = '\0';
-    for (uint8_t i = 0U; i < APP_GENERIC_IR_COMMAND_COUNT; i++)
+bool HomeAssistantBridge::publish_next_ac_state(EspAtTransport &transport)
+{
+    if (!pending_ac_state_ || !transport.mqtt_connected())
     {
-        if (status.command_valid[i])
+        return false;
+    }
+    if (static_cast<int32_t>(millis() - pending_ac_state_due_ms_) < 0)
+    {
+        return false;
+    }
+
+    const uint8_t index = pending_ac_state_index_;
+    bool published = false;
+    if (0U == index)
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "learn/state");
+        published = publish_bool_state(transport, g_ha_scratch.topic, pending_ac_status_.learning);
+    }
+    else if (1U == index)
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/mode/state");
+        const char *mode = pending_ac_status_.mode;
+        if (!pending_ac_status_.valid || !pending_ac_status_.power || (0 == strcmp(mode, "off")))
         {
+            mode = "off";
+        }
+        else if (0 == strcmp(mode, "fan"))
+        {
+            mode = "fan_only";
+        }
+        published = publish_string(transport, g_ha_scratch.topic, mode, true);
+    }
+    else if (2U == index)
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/power/state");
+        published = publish_bool_state(transport,
+                                       g_ha_scratch.topic,
+                                       pending_ac_status_.valid && pending_ac_status_.power);
+    }
+    else if (3U == index)
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/temperature/state");
+        snprintf(g_ha_scratch.payload,
+                 sizeof(g_ha_scratch.payload),
+                 "%d",
+                 static_cast<int>(pending_ac_status_.degrees + 0.5f));
+        published = publish_string(transport, g_ha_scratch.topic, g_ha_scratch.payload, true);
+    }
+    else if (4U == index)
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/fan/state");
+        published = publish_string(transport,
+                                   g_ha_scratch.topic,
+                                   ha_fan_mode(pending_ac_status_.fanspeed),
+                                   true);
+    }
+    else if (5U == index)
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/swingv/state");
+        published = publish_string(transport,
+                                   g_ha_scratch.topic,
+                                   ha_swingv_mode(pending_ac_status_.swingv),
+                                   true);
+    }
+    else if (6U == index)
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/swingh/state");
+        published = publish_string(transport,
+                                   g_ha_scratch.topic,
+                                   ha_swingh_mode(pending_ac_status_.swingh),
+                                   true);
+    }
+    else if ((index >= 7U) && (index < 15U))
+    {
+        const uint8_t bool_index = static_cast<uint8_t>(index - 7U);
+        const bool bool_states[] = {pending_ac_status_.quiet, pending_ac_status_.turbo,
+                                    pending_ac_status_.econo, pending_ac_status_.light,
+                                    pending_ac_status_.filter, pending_ac_status_.clean,
+                                    pending_ac_status_.beep, pending_ac_status_.ifeel};
+        char suffix[48];
+        snprintf(suffix, sizeof(suffix), "ac/1/%s/state", kBoolFields[bool_index]);
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), suffix);
+        published = publish_bool_state(transport, g_ha_scratch.topic, bool_states[bool_index]);
+    }
+    else if (15U == index)
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/profile_valid/state");
+        published = publish_bool_state(transport, g_ha_scratch.topic, pending_ac_status_.valid);
+    }
+    else if (16U == index)
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/protocol/state");
+        published = publish_string(transport, g_ha_scratch.topic, pending_ac_status_.protocol, true);
+    }
+    else if (17U == index)
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/last_frame/state");
+        published = publish_string(transport, g_ha_scratch.topic, pending_ac_status_.frame_protocol, true);
+    }
+    else if (18U == index)
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/state");
+        published = publish_string(transport, g_ha_scratch.topic, pending_ac_state_json_, true);
+    }
+    else if (19U == index)
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "ac/1/attributes");
+        published = publish_string(transport, g_ha_scratch.topic, pending_ac_state_json_, true);
+    }
+    else if (20U == index)
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "network/wifi_ip/state");
+        published = publish_string(transport, g_ha_scratch.topic, pending_wifi_ip_, true);
+    }
+    else if (21U == index)
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "network/mqtt/state");
+        published = publish_bool_state(transport, g_ha_scratch.topic, pending_mqtt_connected_);
+    }
+    else
+    {
+        pending_ac_state_ = false;
+        return false;
+    }
+
+    if (published)
+    {
+        pending_ac_state_index_++;
+        if (pending_ac_state_index_ >= kAcStateTopicCount)
+        {
+            pending_ac_state_ = false;
+        }
+    }
+    return true;
+}
+
+bool HomeAssistantBridge::publish_next_slot_state(EspAtTransport &transport)
+{
+    if (!pending_slot_state_ || !transport.mqtt_connected())
+    {
+        return false;
+    }
+
+    const uint8_t index = pending_slot_state_index_;
+    bool published = false;
+    if (0U == index)
+    {
+        snprintf(g_ha_scratch.payload,
+                 sizeof(g_ha_scratch.payload),
+                 "槽位%u",
+                 static_cast<unsigned int>(pending_slot_active_ + 1U));
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "profile/active_slot/state");
+        published = publish_string(transport, g_ha_scratch.topic, g_ha_scratch.payload, true);
+    }
+    else if (1U == index)
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "profile/slot_learning/state");
+        published = publish_bool_state(transport, g_ha_scratch.topic, pending_slot_learning_);
+    }
+    else if (2U == index)
+    {
+        snprintf(g_ha_scratch.payload,
+                 sizeof(g_ha_scratch.payload),
+                 "%u",
+                 static_cast<unsigned int>(pending_slot_count_));
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "profile/slot_count/state");
+        published = publish_string(transport, g_ha_scratch.topic, g_ha_scratch.payload, true);
+    }
+    else
+    {
+        const uint8_t slot = static_cast<uint8_t>(index - kSlotStateFixedTopicCount);
+        if (slot >= pending_slot_count_)
+        {
+            pending_slot_state_ = false;
+            return false;
+        }
+        snprintf(g_ha_scratch.topic,
+                 sizeof(g_ha_scratch.topic),
+                 "%s/profile/slot/%u/protocol/state",
+                 APP_MQTT_BASE_TOPIC,
+                 static_cast<unsigned int>(slot + 1U));
+        const char *protocol = (pending_slot_valid_[slot] &&
+                                ('\0' != pending_slot_protocols_[slot][0])) ?
+                               pending_slot_protocols_[slot] : "未学习";
+        published = publish_string(transport, g_ha_scratch.topic, protocol, true);
+    }
+
+    if (published)
+    {
+        pending_slot_state_index_++;
+        if (pending_slot_state_index_ >=
+            static_cast<uint8_t>(kSlotStateFixedTopicCount + pending_slot_count_))
+        {
+            pending_slot_state_ = false;
+        }
+    }
+    return true;
+}
+
+bool HomeAssistantBridge::publish_next_generic_state(EspAtTransport &transport)
+{
+    if (!pending_generic_state_ || !transport.mqtt_connected())
+    {
+        return false;
+    }
+
+    const uint16_t index = pending_generic_state_index_;
+    bool published = false;
+    if (0U == index)
+    {
+        const char *label = "无";
+        GenericIrCommand command;
+        if (GenericIrDeviceService::parse_command(pending_generic_status_.last_key, &command))
+        {
+            const uint8_t command_index = static_cast<uint8_t>(command);
+            label = ('\0' != pending_generic_status_.command_names[command_index][0]) ?
+                    pending_generic_status_.command_names[command_index] :
+                    GenericIrDeviceService::command_label(command);
+        }
+        else if ('\0' != pending_generic_status_.last_key[0])
+        {
+            label = pending_generic_status_.last_key;
+        }
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "device/last_action/state");
+        published = publish_string(transport, g_ha_scratch.topic, label, true);
+    }
+    else if (1U == index)
+    {
+        if (pending_generic_status_.learning && ('\0' != pending_generic_status_.learning_key[0]))
+        {
+            GenericIrCommand command;
+            const char *label = pending_generic_status_.learning_key;
+            if (GenericIrDeviceService::parse_command(pending_generic_status_.learning_key, &command))
+            {
+                const uint8_t command_index = static_cast<uint8_t>(command);
+                label = ('\0' != pending_generic_status_.command_names[command_index][0]) ?
+                        pending_generic_status_.command_names[command_index] :
+                        GenericIrDeviceService::command_label(command);
+            }
+            snprintf(g_ha_scratch.payload, sizeof(g_ha_scratch.payload), "正在学习%s", label);
+        }
+        else
+        {
+            snprintf(g_ha_scratch.payload, sizeof(g_ha_scratch.payload), "%s", "空闲");
+        }
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "device/learning/state");
+        published = publish_string(transport, g_ha_scratch.topic, g_ha_scratch.payload, true);
+    }
+    else if (2U == index)
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "device/type/state");
+        published = publish_string(transport,
+                                   g_ha_scratch.topic,
+                                   ('\0' != pending_generic_status_.type_label[0]) ?
+                                   pending_generic_status_.type_label : "其他",
+                                   true);
+    }
+    else if (3U == index)
+    {
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "device/name/state");
+        published = publish_string(transport,
+                                   g_ha_scratch.topic,
+                                   ('\0' != pending_generic_status_.device_name[0]) ?
+                                   pending_generic_status_.device_name :
+                                   pending_generic_status_.type_label,
+                                   true);
+    }
+    else if (4U == index)
+    {
+        snprintf(g_ha_scratch.payload,
+                 sizeof(g_ha_scratch.payload),
+                 "%u",
+                 static_cast<unsigned int>(pending_generic_status_.learned_count));
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "device/learned_count/state");
+        published = publish_string(transport, g_ha_scratch.topic, g_ha_scratch.payload, true);
+    }
+    else if (5U == index)
+    {
+        g_ha_scratch.payload[0] = '\0';
+        for (uint8_t i = 0U; i < APP_GENERIC_IR_COMMAND_COUNT; i++)
+        {
+            if (!pending_generic_status_.command_valid[i])
+            {
+                continue;
+            }
             if ('\0' != g_ha_scratch.payload[0])
             {
                 strncat(g_ha_scratch.payload,
@@ -782,90 +1117,189 @@ bool HomeAssistantBridge::publish_generic_state(EspAtTransport &transport,
                         sizeof(g_ha_scratch.payload) - strlen(g_ha_scratch.payload) - 1U);
             }
             strncat(g_ha_scratch.payload,
-                    ('\0' != status.command_names[i][0]) ?
-                    status.command_names[i] :
+                    ('\0' != pending_generic_status_.command_names[i][0]) ?
+                    pending_generic_status_.command_names[i] :
                     GenericIrDeviceService::command_label(static_cast<GenericIrCommand>(i)),
                     sizeof(g_ha_scratch.payload) - strlen(g_ha_scratch.payload) - 1U);
         }
-
-        char suffix[80];
-        snprintf(suffix,
-                 sizeof(suffix),
-                 "device/button/%u/learned",
-                 static_cast<unsigned int>(i + 1U));
-        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), suffix);
-        publish_bool_state(transport, g_ha_scratch.topic, status.command_valid[i]);
-
-        snprintf(suffix,
-                 sizeof(suffix),
-                 "device/button/%u/protocol",
-                 static_cast<unsigned int>(i + 1U));
-        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), suffix);
-        publish_string(transport,
-                       g_ha_scratch.topic,
-                       status.command_valid[i] ?
-                       (('\0' != status.command_protocols[i][0]) ? status.command_protocols[i] : "RAW") :
-                       "未学习",
-                       true);
-
-        snprintf(suffix,
-                 sizeof(suffix),
-                 "device/button/%u/name/state",
-                 static_cast<unsigned int>(i + 1U));
-        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), suffix);
-        publish_string(transport,
-                       g_ha_scratch.topic,
-                       status.command_valid[i] ? status.command_names[i] : "",
-                       true);
-
-        // Keep the old semantic state topics for compatibility with existing clients.
-        snprintf(suffix,
-                 sizeof(suffix),
-                 "device/command/%s/learned",
-                 GenericIrDeviceService::command_key(static_cast<GenericIrCommand>(i)));
-        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), suffix);
-        publish_bool_state(transport, g_ha_scratch.topic, status.command_valid[i]);
-
-        snprintf(suffix,
-                 sizeof(suffix),
-                 "device/command/%s/protocol",
-                 GenericIrDeviceService::command_key(static_cast<GenericIrCommand>(i)));
-        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), suffix);
-        publish_string(transport,
-                       g_ha_scratch.topic,
-                       status.command_valid[i] ?
-                       (('\0' != status.command_protocols[i][0]) ? status.command_protocols[i] : "RAW") :
-                       "未学习",
-                       true);
-    }
-    if ('\0' == g_ha_scratch.payload[0])
-    {
-        snprintf(g_ha_scratch.payload, sizeof(g_ha_scratch.payload), "%s", "未学习");
-    }
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "device/learned/state");
-    publish_string(transport, g_ha_scratch.topic, g_ha_scratch.payload, true);
-
-    if (status.learning && ('\0' != status.learning_key[0]))
-    {
-        GenericIrCommand command;
-        const char *label = status.learning_key;
-        if (GenericIrDeviceService::parse_command(status.learning_key, &command))
+        if ('\0' == g_ha_scratch.payload[0])
         {
-            const uint8_t index = static_cast<uint8_t>(command);
-            label = ('\0' != status.command_names[index][0]) ?
-                    status.command_names[index] : GenericIrDeviceService::command_label(command);
+            snprintf(g_ha_scratch.payload, sizeof(g_ha_scratch.payload), "%s", "未学习");
         }
-        snprintf(g_ha_scratch.payload, sizeof(g_ha_scratch.payload), "正在学习%s", label);
+        make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "device/learned/state");
+        published = publish_string(transport, g_ha_scratch.topic, g_ha_scratch.payload, true);
     }
     else
     {
-        snprintf(g_ha_scratch.payload, sizeof(g_ha_scratch.payload), "%s", "空闲");
-    }
-    make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), "device/learning/state");
-    publish_string(transport, g_ha_scratch.topic, g_ha_scratch.payload, true);
+        const uint16_t button_topic_index = index - kGenericStateFixedTopicCount;
+        const uint8_t command_index = static_cast<uint8_t>(button_topic_index / 3U);
+        const uint8_t field_index = static_cast<uint8_t>(button_topic_index % 3U);
+        if (command_index >= APP_GENERIC_IR_COMMAND_COUNT)
+        {
+            pending_generic_state_ = false;
+            return false;
+        }
 
+        char suffix[80];
+        if (0U == field_index)
+        {
+            snprintf(suffix,
+                     sizeof(suffix),
+                     "device/button/%u/learned",
+                     static_cast<unsigned int>(command_index + 1U));
+            make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), suffix);
+            published = publish_bool_state(transport,
+                                           g_ha_scratch.topic,
+                                           pending_generic_status_.command_valid[command_index]);
+        }
+        else if (1U == field_index)
+        {
+            snprintf(suffix,
+                     sizeof(suffix),
+                     "device/button/%u/protocol",
+                     static_cast<unsigned int>(command_index + 1U));
+            make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), suffix);
+            published = publish_string(transport,
+                                       g_ha_scratch.topic,
+                                       pending_generic_status_.command_valid[command_index] ?
+                                       (('\0' != pending_generic_status_.command_protocols[command_index][0]) ?
+                                        pending_generic_status_.command_protocols[command_index] : "RAW") :
+                                       "未学习",
+                                       true);
+        }
+        else
+        {
+            snprintf(suffix,
+                     sizeof(suffix),
+                     "device/button/%u/name/state",
+                     static_cast<unsigned int>(command_index + 1U));
+            make_topic(g_ha_scratch.topic, sizeof(g_ha_scratch.topic), suffix);
+            published = publish_string(transport,
+                                       g_ha_scratch.topic,
+                                       pending_generic_status_.command_valid[command_index] ?
+                                       pending_generic_status_.command_names[command_index] : "",
+                                       true);
+        }
+    }
+
+    if (published)
+    {
+        pending_generic_state_index_++;
+        const uint16_t topic_count = static_cast<uint16_t>(kGenericStateFixedTopicCount +
+                                                           (APP_GENERIC_IR_COMMAND_COUNT * 3U));
+        if (pending_generic_state_index_ >= topic_count)
+        {
+            pending_generic_state_ = false;
+        }
+    }
+    return true;
+}
+
+bool HomeAssistantBridge::publish_next_generic_discovery(EspAtTransport &transport)
+{
+    if (!pending_generic_discovery_ || !transport.mqtt_connected())
+    {
+        return false;
+    }
+
+    if (pending_generic_discovery_index_ >= kGenericDiscoveryTopicCount)
+    {
+        memcpy(&discovered_generic_status_,
+               &pending_generic_status_,
+               sizeof(discovered_generic_status_));
+        generic_discovery_initialized_ = true;
+        pending_generic_discovery_ = false;
+        return false;
+    }
+
+    const uint8_t command_index = static_cast<uint8_t>(pending_generic_discovery_index_ / 2U);
+    const bool name_entity = 0U != (pending_generic_discovery_index_ % 2U);
+    const bool valid = pending_generic_status_.command_valid[command_index];
+    const char *button_name = ('\0' != pending_generic_status_.command_names[command_index][0]) ?
+                              pending_generic_status_.command_names[command_index] :
+                              GenericIrDeviceService::command_label(static_cast<GenericIrCommand>(command_index));
+
+    make_device_json(g_ha_scratch.device_json, sizeof(g_ha_scratch.device_json));
+    make_topic(g_ha_scratch.availability_topic, sizeof(g_ha_scratch.availability_topic), "status");
+    g_publish_result = true;
+    g_track_publish_result = true;
+    if (!name_entity)
+    {
+        snprintf(g_ha_scratch.object_id,
+                 sizeof(g_ha_scratch.object_id),
+                 "%s_device_button_%u",
+                 APP_HA_AC1_OBJECT_ID,
+                 static_cast<unsigned int>(command_index + 1U));
+        if (valid)
+        {
+            snprintf(g_ha_scratch.command_topic,
+                     sizeof(g_ha_scratch.command_topic),
+                     "%s/device/button/%u/send",
+                     APP_MQTT_BASE_TOPIC,
+                     static_cast<unsigned int>(command_index + 1U));
+            publish_button_discovery(transport,
+                                     g_ha_scratch.object_id,
+                                     button_name,
+                                     g_ha_scratch.command_topic,
+                                     g_ha_scratch.availability_topic,
+                                     "mdi:remote",
+                                     NULL,
+                                     g_ha_scratch.device_json);
+        }
+        else
+        {
+            remove_discovery(transport, "button", g_ha_scratch.object_id);
+        }
+    }
+    else
+    {
+        snprintf(g_ha_scratch.object_id,
+                 sizeof(g_ha_scratch.object_id),
+                 "%s_device_button_%u_name",
+                 APP_HA_AC1_OBJECT_ID,
+                 static_cast<unsigned int>(command_index + 1U));
+        if (valid)
+        {
+            snprintf(g_ha_scratch.name, sizeof(g_ha_scratch.name), "%s 名称", button_name);
+            snprintf(g_ha_scratch.command_topic,
+                     sizeof(g_ha_scratch.command_topic),
+                     "%s/device/button/%u/name/set",
+                     APP_MQTT_BASE_TOPIC,
+                     static_cast<unsigned int>(command_index + 1U));
+            snprintf(g_ha_scratch.state_topic,
+                     sizeof(g_ha_scratch.state_topic),
+                     "%s/device/button/%u/name/state",
+                     APP_MQTT_BASE_TOPIC,
+                     static_cast<unsigned int>(command_index + 1U));
+            publish_text_discovery(transport,
+                                   g_ha_scratch.object_id,
+                                   g_ha_scratch.name,
+                                   g_ha_scratch.command_topic,
+                                   g_ha_scratch.state_topic,
+                                   g_ha_scratch.availability_topic,
+                                   "mdi:form-textbox",
+                                   g_ha_scratch.device_json);
+        }
+        else
+        {
+            remove_discovery(transport, "text", g_ha_scratch.object_id);
+        }
+    }
     g_track_publish_result = false;
-    return g_publish_result;
+
+    if (g_publish_result)
+    {
+        pending_generic_discovery_index_++;
+        if (pending_generic_discovery_index_ >= kGenericDiscoveryTopicCount)
+        {
+            memcpy(&discovered_generic_status_,
+                   &pending_generic_status_,
+                   sizeof(discovered_generic_status_));
+            generic_discovery_initialized_ = true;
+            pending_generic_discovery_ = false;
+        }
+    }
+    return true;
 }
 
 void HomeAssistantBridge::publish_ack(EspAtTransport &transport, const char *kind)
@@ -893,6 +1327,9 @@ void HomeAssistantBridge::status(HomeAssistantStatus *out) const
     out->discovery_published = discovery_published_;
     out->subscriptions_ready = subscriptions_ready_;
     out->profile_restored = profile_restored_;
+    out->ac_command_count = ac_command_count_;
+    out->ac_command_success_count = ac_command_success_count_;
+    out->ac_command_error_count = ac_command_error_count_;
     snprintf(out->base_topic, sizeof(out->base_topic), "%s", APP_MQTT_BASE_TOPIC);
 }
 
@@ -1039,13 +1476,40 @@ void HomeAssistantBridge::publish_discovery(EspAtTransport &transport)
     snprintf(g_ha_scratch.state_topic, sizeof(g_ha_scratch.state_topic), "%s/profile/active_slot/state", APP_MQTT_BASE_TOPIC);
     snprintf(g_ha_scratch.object_id, sizeof(g_ha_scratch.object_id), "%s_active_slot", APP_HA_AC1_OBJECT_ID);
     make_entity_name(g_ha_scratch.name, sizeof(g_ha_scratch.name), "active_slot");
+    char slot_options[384];
+    size_t slot_options_offset = 0U;
+    slot_options[slot_options_offset++] = '[';
+    for (uint8_t slot = 0U; slot < APP_PROFILE_SLOT_COUNT; slot++)
+    {
+        const int written = snprintf(slot_options + slot_options_offset,
+                                     sizeof(slot_options) - slot_options_offset,
+                                     "%s\"槽位%u\"",
+                                     (0U == slot) ? "" : ",",
+                                     static_cast<unsigned int>(slot + 1U));
+        if ((written < 0) ||
+            (static_cast<size_t>(written) >= (sizeof(slot_options) - slot_options_offset)))
+        {
+            slot_options_offset = 0U;
+            break;
+        }
+        slot_options_offset += static_cast<size_t>(written);
+    }
+    if ((slot_options_offset + 2U) <= sizeof(slot_options))
+    {
+        slot_options[slot_options_offset++] = ']';
+        slot_options[slot_options_offset] = '\0';
+    }
+    else
+    {
+        snprintf(slot_options, sizeof(slot_options), "[\"槽位1\"]");
+    }
     publish_select_discovery(transport,
                              g_ha_scratch.object_id,
                              g_ha_scratch.name,
                              g_ha_scratch.command_topic,
                              g_ha_scratch.state_topic,
                              g_ha_scratch.availability_topic,
-                             "[\"槽位1\",\"槽位2\",\"槽位3\",\"槽位4\"]",
+                             slot_options,
                              "mdi:database-marker",
                              g_ha_scratch.device_json);
 
@@ -1265,11 +1729,11 @@ void HomeAssistantBridge::publish_discovery(EspAtTransport &transport)
              APP_HA_AC1_OBJECT_ID);
     publish_select_discovery(transport,
                              g_ha_scratch.object_id,
-                             "通用设备类型",
+                             "当前槽位设备类型",
                              g_ha_scratch.command_topic,
                              g_ha_scratch.state_topic,
                              g_ha_scratch.availability_topic,
-                             "[\"电视\",\"机顶盒\",\"音响\",\"风扇\",\"其他\"]",
+                             "[\"空调\",\"电视\",\"机顶盒\",\"音响\",\"风扇\",\"其他\"]",
                              "mdi:remote-tv",
                              g_ha_scratch.device_json);
 
@@ -1368,6 +1832,25 @@ void HomeAssistantBridge::publish_discovery(EspAtTransport &transport)
                              NULL,
                              g_ha_scratch.device_json);
 
+    snprintf(g_ha_scratch.state_topic,
+             sizeof(g_ha_scratch.state_topic),
+             "%s/device/last_action/state",
+             APP_MQTT_BASE_TOPIC);
+    snprintf(g_ha_scratch.object_id,
+             sizeof(g_ha_scratch.object_id),
+             "%s_device_last_action",
+             APP_HA_AC1_OBJECT_ID);
+    publish_sensor_discovery(transport,
+                             "sensor",
+                             g_ha_scratch.object_id,
+                             "通用设备最后操作",
+                             g_ha_scratch.state_topic,
+                             g_ha_scratch.availability_topic,
+                             "mdi:remote",
+                             "diagnostic",
+                             NULL,
+                             g_ha_scratch.device_json);
+
     g_track_publish_result = false;
     discovery_published_ = g_publish_result;
 }
@@ -1403,18 +1886,14 @@ void HomeAssistantBridge::subscribe_commands(EspAtTransport &transport)
     const bool ac_subscribed = transport.mqtt_subscribe(topic);
     make_topic(topic, sizeof(topic), "learn/set");
     const bool learn_subscribed = transport.mqtt_subscribe(topic);
-    make_topic(topic, sizeof(topic), "ac/1/profile");
-    const bool profile_subscribed = transport.mqtt_subscribe(topic);
-    make_topic(topic, sizeof(topic), "action/+/set");
-    const bool action_subscribed = transport.mqtt_subscribe(topic);
-    make_topic(topic, sizeof(topic), "profile/active_slot/set");
-    const bool slot_subscribed = transport.mqtt_subscribe(topic);
+    // One three-level filter covers action/<name>/set,
+    // profile/active_slot/set and device/<field>/set.  Keeping the total within
+    // the ESP-AT per-link subscription limit prevents an endless resubscribe
+    // loop when generic-device support is enabled.
+    make_topic(topic, sizeof(topic), "+/+/set");
+    const bool common_set_subscribed = transport.mqtt_subscribe(topic);
     make_topic(topic, sizeof(topic), "profile/slot/+/learn/set");
     const bool slot_learn_subscribed = transport.mqtt_subscribe(topic);
-    make_topic(topic, sizeof(topic), "device/type/set");
-    const bool device_type_subscribed = transport.mqtt_subscribe(topic);
-    make_topic(topic, sizeof(topic), "device/name/set");
-    const bool device_name_subscribed = transport.mqtt_subscribe(topic);
     make_topic(topic, sizeof(topic), "device/button/learn_new");
     const bool device_learn_new_subscribed = transport.mqtt_subscribe(topic);
     make_topic(topic, sizeof(topic), "device/button/+/name/set");
@@ -1427,12 +1906,8 @@ void HomeAssistantBridge::subscribe_commands(EspAtTransport &transport)
     const bool device_learn_subscribed = transport.mqtt_subscribe(topic);
     subscriptions_ready_ = ac_subscribed &&
                            learn_subscribed &&
-                           profile_subscribed &&
-                           action_subscribed &&
-                           slot_subscribed &&
+                           common_set_subscribed &&
                            slot_learn_subscribed &&
-                           device_type_subscribed &&
-                           device_name_subscribed &&
                            device_learn_new_subscribed &&
                            device_button_name_subscribed &&
                            device_button_send_subscribed &&
@@ -1585,9 +2060,11 @@ bool HomeAssistantBridge::apply_ac_json(const char *json,
                                         AirconIrService &ir,
                                         bool *profile_changed)
 {
+    ac_command_count_++;
     char error[48];
     if (!ir.apply_state_json(json, error, sizeof(error)))
     {
+        ac_command_error_count_++;
         publish_error(transport, error);
         publish_state(transport, ir);
         return true;
@@ -1597,8 +2074,8 @@ bool HomeAssistantBridge::apply_ac_json(const char *json,
     {
         *profile_changed = true;
     }
-    publish_profile(transport, ir);
-    publish_state(transport, ir);
+    ac_command_success_count_++;
+    publish_ac_update(transport, ir, json);
     return true;
 }
 

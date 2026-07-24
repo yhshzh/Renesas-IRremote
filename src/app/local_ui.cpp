@@ -20,7 +20,7 @@ namespace
 constexpr uint32_t kButtonPollMs = 2U;
 constexpr uint32_t kUiFrameMs = 16U;
 constexpr uint32_t kNoticeMs = 1400U;
-constexpr uint8_t kDefaultSlotCount = 4U;
+constexpr uint8_t kDefaultSlotCount = APP_PROFILE_SLOT_COUNT;
 constexpr uint8_t kIconWidth = 30U;
 constexpr uint8_t kIconHeight = 30U;
 constexpr uint8_t kIconStride = (kIconWidth + 7U) / 8U;
@@ -31,7 +31,7 @@ AirconStatus g_air_status;
 TransportStatus g_transport_status;
 HomeAssistantStatus g_ha_status;
 GenericIrDeviceStatus g_generic_status;
-LocalUiAction g_pending_action = LocalUiAction::None;
+LocalUiEvent g_pending_event = {LocalUiAction::None, 0U};
 uint8_t g_active_slot = 0U;
 uint8_t g_slot_count = kDefaultSlotCount;
 uint32_t g_notice_until_ms = 0U;
@@ -43,6 +43,8 @@ float g_control_option_box_x = 14.0f;
 float g_control_option_box_width = 100.0f;
 bool g_slot_confirm_ready = false;
 uint8_t g_slot_confirm_index = 0U;
+bool g_type_confirm_ready = false;
+uint8_t g_type_confirm_index = 0U;
 float g_slot_scroll_y = 0.0f;
 std::vector<float> g_camera_position(2U, 0.0f);
 
@@ -96,7 +98,50 @@ astra::List g_device_button_17_item("17");
 astra::List g_device_button_18_item("18");
 astra::List g_device_button_19_item("19");
 astra::List g_device_button_20_item("20");
+astra::List g_device_button_21_item("21");
+astra::List g_device_button_22_item("22");
+astra::List g_device_button_23_item("23");
+astra::List g_device_button_24_item("24");
+astra::List g_device_button_25_item("25");
+astra::List g_device_button_26_item("26");
+astra::List g_device_button_27_item("27");
+astra::List g_device_button_28_item("28");
+astra::List g_device_button_29_item("29");
+astra::List g_device_button_30_item("30");
 astra::List g_device_page_back_item("返回");
+
+astra::List *const g_device_command_items[APP_GENERIC_IR_COMMAND_COUNT] = {
+    &g_device_power_item,
+    &g_device_mute_item,
+    &g_device_volume_up_item,
+    &g_device_volume_down_item,
+    &g_device_channel_up_item,
+    &g_device_channel_down_item,
+    &g_device_up_item,
+    &g_device_down_item,
+    &g_device_ok_item,
+    &g_device_back_command_item,
+    &g_device_button_11_item,
+    &g_device_button_12_item,
+    &g_device_button_13_item,
+    &g_device_button_14_item,
+    &g_device_button_15_item,
+    &g_device_button_16_item,
+    &g_device_button_17_item,
+    &g_device_button_18_item,
+    &g_device_button_19_item,
+    &g_device_button_20_item,
+    &g_device_button_21_item,
+    &g_device_button_22_item,
+    &g_device_button_23_item,
+    &g_device_button_24_item,
+    &g_device_button_25_item,
+    &g_device_button_26_item,
+    &g_device_button_27_item,
+    &g_device_button_28_item,
+    &g_device_button_29_item,
+    &g_device_button_30_item,
+};
 
 astra::List g_slot_status_item("当前槽位");
 astra::List g_slot_next_item("下个槽位");
@@ -104,10 +149,25 @@ astra::List g_slot_prev_item("上个槽位");
 astra::List g_slot_reload_item("加载槽位");
 astra::List g_slot_sync_item("同步状态");
 astra::List g_slot_back_item("返回");
-astra::List g_slot_1_item("槽1");
-astra::List g_slot_2_item("槽2");
-astra::List g_slot_3_item("槽3");
-astra::List g_slot_4_item("槽4");
+astra::List g_slot_items[APP_PROFILE_SLOT_COUNT];
+
+astra::List g_slot_type_page("设备类型");
+astra::List g_slot_type_aircon_item("空调");
+astra::List g_slot_type_tv_item("电视");
+astra::List g_slot_type_stb_item("机顶盒");
+astra::List g_slot_type_audio_item("音响");
+astra::List g_slot_type_fan_item("风扇");
+astra::List g_slot_type_other_item("其他");
+astra::List g_slot_type_back_item("返回");
+
+astra::List *const g_slot_type_items[] = {
+    &g_slot_type_aircon_item,
+    &g_slot_type_tv_item,
+    &g_slot_type_stb_item,
+    &g_slot_type_audio_item,
+    &g_slot_type_fan_item,
+    &g_slot_type_other_item,
+};
 
 astra::List g_wifi_item("WiFi");
 astra::List g_mqtt_item("MQTT");
@@ -145,28 +205,7 @@ const ActionBinding g_actions[] =
     {&g_swing_v_item, LocalUiAction::SwingVNext},
     {&g_swing_h_item, LocalUiAction::SwingHNext},
     {&g_sync_item, LocalUiAction::BroadcastState},
-    {&g_device_type_item, LocalUiAction::GenericTypeNext},
     {&g_device_learn_item, LocalUiAction::GenericLearnNew},
-    {&g_device_power_item, LocalUiAction::GenericPower},
-    {&g_device_mute_item, LocalUiAction::GenericMute},
-    {&g_device_volume_up_item, LocalUiAction::GenericVolumeUp},
-    {&g_device_volume_down_item, LocalUiAction::GenericVolumeDown},
-    {&g_device_channel_up_item, LocalUiAction::GenericChannelUp},
-    {&g_device_channel_down_item, LocalUiAction::GenericChannelDown},
-    {&g_device_up_item, LocalUiAction::GenericUp},
-    {&g_device_down_item, LocalUiAction::GenericDown},
-    {&g_device_ok_item, LocalUiAction::GenericOk},
-    {&g_device_back_command_item, LocalUiAction::GenericBack},
-    {&g_device_button_11_item, LocalUiAction::GenericButton11},
-    {&g_device_button_12_item, LocalUiAction::GenericButton12},
-    {&g_device_button_13_item, LocalUiAction::GenericButton13},
-    {&g_device_button_14_item, LocalUiAction::GenericButton14},
-    {&g_device_button_15_item, LocalUiAction::GenericButton15},
-    {&g_device_button_16_item, LocalUiAction::GenericButton16},
-    {&g_device_button_17_item, LocalUiAction::GenericButton17},
-    {&g_device_button_18_item, LocalUiAction::GenericButton18},
-    {&g_device_button_19_item, LocalUiAction::GenericButton19},
-    {&g_device_button_20_item, LocalUiAction::GenericButton20},
     {&g_slot_next_item, LocalUiAction::SlotNext},
     {&g_slot_prev_item, LocalUiAction::SlotPrevious},
     {&g_slot_reload_item, LocalUiAction::ReloadSlot},
@@ -191,14 +230,16 @@ bool is_back_item(const astra::Menu *item)
     return (item == &g_control_back_item) ||
            (item == &g_device_page_back_item) ||
            (item == &g_slot_back_item) ||
+           (item == &g_slot_type_back_item) ||
            (item == &g_more_back_item);
 }
 
-void set_pending_action(LocalUiAction action)
+void set_pending_action(LocalUiAction action, uint8_t value = 0U)
 {
-    if ((LocalUiAction::None != action) && (LocalUiAction::None == g_pending_action))
+    if ((LocalUiAction::None != action) && (LocalUiAction::None == g_pending_event.action))
     {
-        g_pending_action = action;
+        g_pending_event.action = action;
+        g_pending_event.value = value;
     }
 }
 
@@ -472,10 +513,20 @@ void add_control_items()
 
 void add_slot_items()
 {
-    (void) g_slot_page.addItem(&g_slot_1_item);
-    (void) g_slot_page.addItem(&g_slot_2_item);
-    (void) g_slot_page.addItem(&g_slot_3_item);
-    (void) g_slot_page.addItem(&g_slot_4_item);
+    for (uint8_t slot = 0U; slot < APP_PROFILE_SLOT_COUNT; slot++)
+    {
+        set_title(g_slot_items[slot], "槽%u", static_cast<unsigned int>(slot + 1U));
+        (void) g_slot_page.addItem(&g_slot_items[slot]);
+    }
+}
+
+void add_slot_type_items()
+{
+    for (size_t i = 0U; i < (sizeof(g_slot_type_items) / sizeof(g_slot_type_items[0])); i++)
+    {
+        (void) g_slot_type_page.addItem(g_slot_type_items[i]);
+    }
+    (void) g_slot_type_page.addItem(&g_slot_type_back_item);
 }
 
 void add_device_items()
@@ -485,33 +536,11 @@ void add_device_items()
     (void) g_device_page.addItem(&g_device_name_item);
     (void) g_device_page.addItem(&g_device_learn_item);
 
-    astra::List *const device_items[] = {
-        &g_device_power_item,
-        &g_device_mute_item,
-        &g_device_volume_up_item,
-        &g_device_volume_down_item,
-        &g_device_channel_up_item,
-        &g_device_channel_down_item,
-        &g_device_up_item,
-        &g_device_down_item,
-        &g_device_ok_item,
-        &g_device_back_command_item,
-        &g_device_button_11_item,
-        &g_device_button_12_item,
-        &g_device_button_13_item,
-        &g_device_button_14_item,
-        &g_device_button_15_item,
-        &g_device_button_16_item,
-        &g_device_button_17_item,
-        &g_device_button_18_item,
-        &g_device_button_19_item,
-        &g_device_button_20_item,
-    };
     for (uint8_t i = 0U; i < APP_GENERIC_IR_COMMAND_COUNT; i++)
     {
         if (g_generic_status.command_valid[i])
         {
-            (void) g_device_page.addItem(device_items[i]);
+            (void) g_device_page.addItem(g_device_command_items[i]);
         }
     }
     (void) g_device_page.addItem(&g_device_page_back_item);
@@ -592,6 +621,7 @@ void build_pages()
     add_control_items();
     add_device_items();
     add_slot_items();
+    add_slot_type_items();
     add_network_items();
     add_more_items();
 
@@ -648,28 +678,6 @@ void update_dynamic_titles()
               static_cast<unsigned int>(g_generic_status.learned_count),
               static_cast<unsigned int>(APP_GENERIC_IR_COMMAND_COUNT));
 
-    astra::List *const device_items[] = {
-        &g_device_power_item,
-        &g_device_mute_item,
-        &g_device_volume_up_item,
-        &g_device_volume_down_item,
-        &g_device_channel_up_item,
-        &g_device_channel_down_item,
-        &g_device_up_item,
-        &g_device_down_item,
-        &g_device_ok_item,
-        &g_device_back_command_item,
-        &g_device_button_11_item,
-        &g_device_button_12_item,
-        &g_device_button_13_item,
-        &g_device_button_14_item,
-        &g_device_button_15_item,
-        &g_device_button_16_item,
-        &g_device_button_17_item,
-        &g_device_button_18_item,
-        &g_device_button_19_item,
-        &g_device_button_20_item,
-    };
     for (uint8_t i = 0U; i < APP_GENERIC_IR_COMMAND_COUNT; i++)
     {
         if (!g_generic_status.command_valid[i])
@@ -686,7 +694,7 @@ void update_dynamic_titles()
         const char *name = ('\0' != g_generic_status.command_names[i][0]) ?
                            g_generic_status.command_names[i] :
                            GenericIrDeviceService::command_label(command);
-        set_title(*device_items[i], "%s%s", name, state);
+        set_title(*g_device_command_items[i], "%s%s", name, state);
     }
 
     set_title(g_power_item, "电源 %s", g_air_status.power ? "关" : "开");
@@ -706,10 +714,23 @@ void update_dynamic_titles()
     set_title(g_slot_prev_item, "上个槽位");
     set_title(g_slot_reload_item, "加载槽位");
     set_title(g_slot_sync_item, "同步状态");
-    set_title(g_slot_1_item, "槽1");
-    set_title(g_slot_2_item, "槽2");
-    set_title(g_slot_3_item, "槽3");
-    set_title(g_slot_4_item, "槽4");
+    for (uint8_t slot = 0U; slot < APP_PROFILE_SLOT_COUNT; slot++)
+    {
+        set_title(g_slot_items[slot], "槽%u", static_cast<unsigned int>(slot + 1U));
+    }
+
+    static const char *const type_titles[] = {"空调", "电视", "机顶盒", "音响", "风扇", "其他"};
+    for (uint8_t i = 0U; i < (sizeof(g_slot_type_items) / sizeof(g_slot_type_items[0])); i++)
+    {
+        if (g_type_confirm_ready && (g_type_confirm_index == i))
+        {
+            set_title(*g_slot_type_items[i], "%s 再按确认", type_titles[i]);
+        }
+        else
+        {
+            set_title(*g_slot_type_items[i], "%s", type_titles[i]);
+        }
+    }
 
     set_title(g_wifi_item, "WiFi %s", yes_no_cn(g_transport_status.station_ip[0] != '\0'));
     set_title(g_mqtt_item, "MQTT %s", yes_no_cn(g_transport_status.mqtt_connected));
@@ -739,82 +760,55 @@ LocalUiAction action_for_item(const astra::Menu *item)
     return LocalUiAction::None;
 }
 
-LocalUiAction learning_action_for_item(const astra::Menu *item)
+int command_index_for_item(const astra::Menu *item)
 {
-    if (item == &g_device_power_item)
+    for (uint8_t i = 0U; i < APP_GENERIC_IR_COMMAND_COUNT; i++)
     {
-        return LocalUiAction::GenericLearnPower;
+        if (item == g_device_command_items[i])
+        {
+            return static_cast<int>(i);
+        }
     }
-    if (item == &g_device_mute_item)
-    {
-        return LocalUiAction::GenericLearnMute;
-    }
-    if (item == &g_device_volume_up_item)
-    {
-        return LocalUiAction::GenericLearnVolumeUp;
-    }
-    if (item == &g_device_volume_down_item)
-    {
-        return LocalUiAction::GenericLearnVolumeDown;
-    }
-    if (item == &g_device_channel_up_item)
-    {
-        return LocalUiAction::GenericLearnChannelUp;
-    }
-    if (item == &g_device_channel_down_item)
-    {
-        return LocalUiAction::GenericLearnChannelDown;
-    }
-    if (item == &g_device_up_item)
-    {
-        return LocalUiAction::GenericLearnUp;
-    }
-    if (item == &g_device_down_item)
-    {
-        return LocalUiAction::GenericLearnDown;
-    }
-    if (item == &g_device_ok_item)
-    {
-        return LocalUiAction::GenericLearnOk;
-    }
-    if (item == &g_device_back_command_item)
-    {
-        return LocalUiAction::GenericLearnBack;
-    }
-    if (item == &g_device_button_11_item) return LocalUiAction::GenericLearnButton11;
-    if (item == &g_device_button_12_item) return LocalUiAction::GenericLearnButton12;
-    if (item == &g_device_button_13_item) return LocalUiAction::GenericLearnButton13;
-    if (item == &g_device_button_14_item) return LocalUiAction::GenericLearnButton14;
-    if (item == &g_device_button_15_item) return LocalUiAction::GenericLearnButton15;
-    if (item == &g_device_button_16_item) return LocalUiAction::GenericLearnButton16;
-    if (item == &g_device_button_17_item) return LocalUiAction::GenericLearnButton17;
-    if (item == &g_device_button_18_item) return LocalUiAction::GenericLearnButton18;
-    if (item == &g_device_button_19_item) return LocalUiAction::GenericLearnButton19;
-    if (item == &g_device_button_20_item) return LocalUiAction::GenericLearnButton20;
-    return LocalUiAction::None;
-}
-
-LocalUiAction select_slot_action(uint8_t slot)
-{
-    switch (slot)
-    {
-        case 0U:
-            return LocalUiAction::SelectSlot1;
-        case 1U:
-            return LocalUiAction::SelectSlot2;
-        case 2U:
-            return LocalUiAction::SelectSlot3;
-        case 3U:
-            return LocalUiAction::SelectSlot4;
-        default:
-            return LocalUiAction::None;
-    }
+    return -1;
 }
 
 void reset_slot_confirm()
 {
     g_slot_confirm_ready = false;
     g_slot_confirm_index = 0U;
+}
+
+void reset_type_confirm()
+{
+    g_type_confirm_ready = false;
+    g_type_confirm_index = 0U;
+}
+
+void open_page(astra::Menu *page, astra::Menu *parent)
+{
+    if ((NULL == page) || (NULL == parent))
+    {
+        return;
+    }
+    g_current_page->rememberCameraPos(g_camera.getPositionTrg());
+    page->parent = parent;
+    g_current_page = page;
+    g_current_page->selectIndex = 0U;
+    g_current_page->forePosInit();
+    g_current_page->childPosInit(g_camera.getPosition());
+    if (g_current_page->getType() == "List")
+    {
+        astra::List *const list = static_cast<astra::List *>(g_current_page);
+        const float line_height = astra::getUIConfig().listLineHeight;
+        uint8_t visible_items = (line_height > 0.0f) ?
+                                static_cast<uint8_t>(static_cast<float>(APP_OLED_HEIGHT) / line_height) : 1U;
+        visible_items = (0U == visible_items) ? 1U : visible_items;
+        list->refreshBoundary(0U, static_cast<uint8_t>(visible_items - 1U));
+        list->initFlag = false;
+    }
+    g_selector.inject(g_current_page);
+    g_camera.goDirect(0.0f, 0.0f);
+    reset_type_confirm();
 }
 
 void open_selected()
@@ -873,6 +867,7 @@ void close_current()
     g_selector.inject(g_current_page);
     g_camera.goDirect(0.0f, 0.0f);
     reset_slot_confirm();
+    reset_type_confirm();
 }
 
 void confirm_slot_page()
@@ -893,16 +888,45 @@ void confirm_slot_page()
         return;
     }
 
-    if (g_slot_confirm_ready && (g_slot_confirm_index == selected_slot))
+    if ((selected_slot == g_active_slot) && g_air_status.learning)
     {
-        set_pending_action(g_air_status.learning ? LocalUiAction::StopLearning : LocalUiAction::StartLearning);
         reset_slot_confirm();
+        set_pending_action(LocalUiAction::StopLearning);
+        return;
+    }
+
+    if (g_slot_confirm_ready &&
+        (g_slot_confirm_index == selected_slot) &&
+        (selected_slot == g_active_slot))
+    {
+        reset_slot_confirm();
+        open_page(&g_slot_type_page, &g_slot_page);
         return;
     }
 
     g_slot_confirm_ready = true;
     g_slot_confirm_index = selected_slot;
-    set_pending_action(select_slot_action(selected_slot));
+    set_pending_action(LocalUiAction::SelectSlot, selected_slot);
+}
+
+void confirm_slot_type_page()
+{
+    const uint8_t selected_type = g_slot_type_page.selectIndex;
+    if (selected_type >= (sizeof(g_slot_type_items) / sizeof(g_slot_type_items[0])))
+    {
+        return;
+    }
+
+    if (g_type_confirm_ready && (g_type_confirm_index == selected_type))
+    {
+        set_pending_action(LocalUiAction::ConfigureSlotType, selected_type);
+        reset_type_confirm();
+        close_current();
+        return;
+    }
+
+    g_type_confirm_ready = true;
+    g_type_confirm_index = selected_type;
 }
 
 void confirm_selected()
@@ -915,6 +939,19 @@ void confirm_selected()
     if (g_current_page == &g_slot_page)
     {
         confirm_slot_page();
+        return;
+    }
+    if (g_current_page == &g_slot_type_page)
+    {
+        astra::Menu *selected = g_current_page->getNextMenu();
+        if (is_back_item(selected))
+        {
+            close_current();
+        }
+        else
+        {
+            confirm_slot_type_page();
+        }
         return;
     }
 
@@ -930,14 +967,25 @@ void confirm_selected()
         return;
     }
 
+    if (selected == &g_device_type_item)
+    {
+        return;
+    }
+
+    const int command_index = command_index_for_item(selected);
+    if (command_index >= 0)
+    {
+        set_pending_action(LocalUiAction::GenericSend, static_cast<uint8_t>(command_index));
+        return;
+    }
+
     if (selected->getItemNum() > 0U)
     {
         open_selected();
         return;
     }
 
-    LocalUiAction action = action_for_item(selected);
-    set_pending_action(action);
+    set_pending_action(action_for_item(selected));
 }
 
 void process_buttons()
@@ -950,6 +998,10 @@ void process_buttons()
         {
             reset_slot_confirm();
         }
+        if (g_current_page == &g_slot_type_page)
+        {
+            reset_type_confirm();
+        }
     }
     if (astra_ui_port_take_event(AstraUiButtonEvent::Previous))
     {
@@ -958,6 +1010,10 @@ void process_buttons()
         if (g_current_page == &g_slot_page)
         {
             reset_slot_confirm();
+        }
+        if (g_current_page == &g_slot_type_page)
+        {
+            reset_type_confirm();
         }
     }
     if (astra_ui_port_take_event(AstraUiButtonEvent::Confirm))
@@ -971,11 +1027,11 @@ void process_buttons()
         g_render_requested = true;
         astra::Menu *selected = ((NULL != g_current_page) && (g_current_page->getItemNum() > 0U)) ?
                                 g_current_page->getNextMenu() : NULL;
-        const LocalUiAction learning_action = (g_current_page == &g_device_page) ?
-                                              learning_action_for_item(selected) : LocalUiAction::None;
-        if (LocalUiAction::None != learning_action)
+        const int command_index = (g_current_page == &g_device_page) ?
+                                  command_index_for_item(selected) : -1;
+        if (command_index >= 0)
         {
-            set_pending_action(learning_action);
+            set_pending_action(LocalUiAction::GenericLearn, static_cast<uint8_t>(command_index));
         }
         else
         {
@@ -1192,7 +1248,7 @@ const char *slot_badge_text(uint8_t slot, bool selected)
     }
     if (selected && g_slot_confirm_ready && (g_slot_confirm_index == slot))
     {
-        return "再按学习";
+        return "再按设置";
     }
     if (slot == g_active_slot)
     {
@@ -1568,7 +1624,9 @@ void LocalUi::set_generic_device_status(const GenericIrDeviceStatus &status)
     }
 }
 
-LocalUiAction LocalUi::poll(const AirconIrService &ir, const EspAtTransport &transport)
+void LocalUi::poll(const AirconIrService &ir,
+                   const EspAtTransport &transport,
+                   LocalUiEvent *event)
 {
     if (!started_)
     {
@@ -1600,9 +1658,11 @@ LocalUiAction LocalUi::poll(const AirconIrService &ir, const EspAtTransport &tra
         g_render_requested = false;
     }
 
-    const LocalUiAction action = g_pending_action;
-    g_pending_action = LocalUiAction::None;
-    return action;
+    if (NULL != event)
+    {
+        *event = g_pending_event;
+    }
+    g_pending_event = {LocalUiAction::None, 0U};
 }
 
 void LocalUi::notify(const char *message)

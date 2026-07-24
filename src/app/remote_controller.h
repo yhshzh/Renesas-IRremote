@@ -21,17 +21,22 @@ public:
 
 private:
     static constexpr uint8_t kDeferredUiActionCapacity = 16U;
+    static constexpr uint32_t kProfileSaveDelayMs = 500U;
 
     static void transport_idle_callback(void *context);
 
     void service_ui_during_transport_wait();
-    bool enqueue_ui_action(LocalUiAction action);
-    LocalUiAction dequeue_ui_action();
+    bool enqueue_ui_action(const LocalUiEvent &event);
+    bool dequeue_ui_action(LocalUiEvent *event);
     bool active_slot_is_generic() const;
+    bool active_slot_accepts_aircon() const;
+    bool packet_targets_aircon(const TransportPacket &packet) const;
+    bool ensure_storage_layout();
     void handle_packet(const TransportPacket &packet);
     bool handle_ha_generic_packet(const TransportPacket &packet);
     bool handle_ha_slot_packet(const TransportPacket &packet);
-    void handle_local_action(LocalUiAction action);
+    void handle_local_action(const LocalUiEvent &event);
+    bool configure_active_slot(uint8_t type_index);
     void handle_generic_action(GenericIrCommand command);
     bool start_generic_learning(GenericIrCommand command);
     bool send_generic_command(GenericIrCommand command);
@@ -45,7 +50,7 @@ private:
     void refresh_profile_slot_summaries();
     void update_profile_slot_summary_from_json(uint8_t slot, const char *json);
     void clear_profile_slot_summary(uint8_t slot);
-    bool save_generic_to_active_slot();
+    bool refresh_generic_active_slot_summary();
     bool matches_ha_topic(const char *topic, const char *suffix) const;
     bool parse_slot_number(const char *value, uint8_t *slot) const;
     void publish_ha_slot_state_if_needed(bool force);
@@ -55,6 +60,8 @@ private:
     bool load_wifi_config(char *ssid, size_t ssid_size, char *password, size_t password_size);
     void save_wifi_config(const char *ssid, const char *password);
     void save_wifi_config_from_transport();
+    void schedule_profile_save();
+    void flush_profile_save();
     void save_profile_to_flash();
     void broadcast_state(const char *kind);
     void broadcast_ack(const char *kind);
@@ -76,10 +83,12 @@ private:
     uint32_t last_wifi_status_version_;
     uint32_t last_wifi_credentials_version_;
     uint32_t last_mqtt_status_version_;
+    bool profile_save_pending_;
+    uint32_t profile_save_due_ms_;
     bool last_ha_learning_;
     bool ha_slot_state_dirty_;
     bool ha_generic_state_dirty_;
-    LocalUiAction deferred_ui_actions_[kDeferredUiActionCapacity];
+    LocalUiEvent deferred_ui_actions_[kDeferredUiActionCapacity];
     uint8_t deferred_ui_action_head_;
     uint8_t deferred_ui_action_tail_;
     uint8_t deferred_ui_action_count_;

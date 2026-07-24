@@ -126,7 +126,15 @@ bool ProfileStore::load(char *json, size_t json_size)
     return load_slot(0U, json, json_size);
 }
 
-bool ProfileStore::load_slot(uint8_t slot, char *json, size_t json_size)
+bool ProfileStore::load_slot(uint16_t slot, char *json, size_t json_size)
+{
+    return load_slot_record(slot, json, json_size, NULL);
+}
+
+bool ProfileStore::load_slot_record(uint16_t slot,
+                                    char *json,
+                                    size_t json_size,
+                                    uint32_t *sequence)
 {
 #if APP_PROFILE_FLASH_ENABLE
     if ((NULL == json) || (0U == json_size))
@@ -186,6 +194,10 @@ bool ProfileStore::load_slot(uint8_t slot, char *json, size_t json_size)
         return false;
     }
 
+    if (NULL != sequence)
+    {
+        *sequence = header.sequence;
+    }
     restored_ = true;
     load_count_++;
     set_error("");
@@ -199,12 +211,41 @@ bool ProfileStore::load_slot(uint8_t slot, char *json, size_t json_size)
 #endif
 }
 
+bool ProfileStore::load_slot_pair(uint16_t slot_a,
+                                  uint16_t slot_b,
+                                  char *json,
+                                  size_t json_size)
+{
+    uint32_t sequence_a = 0U;
+    uint32_t sequence_b = 0U;
+    const bool valid_a = load_slot_record(slot_a, json, json_size, &sequence_a);
+    const bool valid_b = load_slot_record(slot_b, json, json_size, &sequence_b);
+
+    if (valid_b && (!valid_a || (sequence_b >= sequence_a)))
+    {
+        return true;
+    }
+    if (valid_a)
+    {
+        return load_slot_record(slot_a, json, json_size, NULL);
+    }
+
+    json[0] = '\0';
+    set_error("no_profile");
+    return false;
+}
+
 bool ProfileStore::save(const char *json)
 {
     return save_slot(0U, json);
 }
 
-bool ProfileStore::save_slot(uint8_t slot, const char *json)
+bool ProfileStore::save_slot(uint16_t slot, const char *json)
+{
+    return save_slot_record(slot, json, save_count_ + 1U);
+}
+
+bool ProfileStore::save_slot_record(uint16_t slot, const char *json, uint32_t sequence)
 {
 #if APP_PROFILE_FLASH_ENABLE
     if ((NULL == json) || ('\0' == json[0]))
@@ -247,16 +288,17 @@ bool ProfileStore::save_slot(uint8_t slot, const char *json)
     ProfileRecordHeader header;
     header.magic = kProfileMagic;
     header.version = kProfileVersion;
-    header.sequence = save_count_ + 1U;
+    header.sequence = sequence;
     header.length = static_cast<uint32_t>(length);
     header.crc32 = crc32_update(0U, reinterpret_cast<const uint8_t *>(json), length);
     header.reserved = 0xFFFFFFFFUL;
     encode_header(header_raw, header);
 
-    if (!write_bytes(address, header_raw, sizeof(header_raw)) ||
-        !write_bytes(address + sizeof(ProfileRecordHeader),
+    // Commit the header last so an interrupted write cannot look complete.
+    if (!write_bytes(address + sizeof(ProfileRecordHeader),
                      reinterpret_cast<const uint8_t *>(json),
-                     length))
+                     length) ||
+        !write_bytes(address, header_raw, sizeof(header_raw)))
     {
         last_save_ok_ = false;
         return false;
@@ -273,6 +315,82 @@ bool ProfileStore::save_slot(uint8_t slot, const char *json)
     last_save_ok_ = false;
     return false;
 #endif
+}
+
+bool ProfileStore::slot_sequence(uint16_t slot, uint32_t *sequence)
+{
+#if APP_PROFILE_FLASH_ENABLE
+    if (NULL == sequence)
+    {
+        return false;
+    }
+
+    uint32_t address = 0U;
+    if (!ready_ || !slot_address(slot, &address))
+    {
+        return false;
+    }
+
+    uint8_t header_raw[sizeof(ProfileRecordHeader)];
+    if (!read_bytes(address, header_raw, sizeof(header_raw)))
+    {
+        return false;
+    }
+
+    const ProfileRecordHeader header = decode_header(header_raw);
+    if ((kProfileMagic != header.magic) ||
+        (kProfileVersion != header.version) ||
+        (0U == header.length) ||
+        (header.length > APP_PROFILE_FLASH_MAX_JSON) ||
+        ((sizeof(ProfileRecordHeader) + header.length) > APP_PROFILE_FLASH_SECTOR_SIZE))
+    {
+        return false;
+    }
+
+    uint8_t payload[64];
+    uint32_t crc = 0U;
+    uint32_t offset = 0U;
+    while (offset < header.length)
+    {
+        size_t chunk = static_cast<size_t>(header.length - offset);
+        if (chunk > sizeof(payload))
+        {
+            chunk = sizeof(payload);
+        }
+        if (!read_bytes(address + sizeof(ProfileRecordHeader) + offset, payload, chunk))
+        {
+            return false;
+        }
+        crc = crc32_update(crc, payload, chunk);
+        offset += static_cast<uint32_t>(chunk);
+    }
+    if (crc != header.crc32)
+    {
+        return false;
+    }
+
+    *sequence = header.sequence;
+    return true;
+#else
+    (void) slot;
+    (void) sequence;
+    return false;
+#endif
+}
+
+bool ProfileStore::save_slot_pair(uint16_t slot_a, uint16_t slot_b, const char *json)
+{
+    uint32_t sequence_a = 0U;
+    uint32_t sequence_b = 0U;
+    const bool has_a = slot_sequence(slot_a, &sequence_a);
+    const bool has_b = slot_sequence(slot_b, &sequence_b);
+
+    const uint32_t latest = (has_a && has_b) ?
+                            ((sequence_a >= sequence_b) ? sequence_a : sequence_b) :
+                            (has_a ? sequence_a : (has_b ? sequence_b : 0U));
+    const uint16_t target = !has_a ? slot_a :
+                            (!has_b ? slot_b : ((sequence_a <= sequence_b) ? slot_a : slot_b));
+    return save_slot_record(target, json, latest + 1U);
 }
 
 void ProfileStore::status(ProfileStoreStatus *out) const
@@ -293,7 +411,7 @@ void ProfileStore::status(ProfileStoreStatus *out) const
     snprintf(out->last_error, sizeof(out->last_error), "%s", last_error_);
 }
 
-bool ProfileStore::slot_address(uint8_t slot, uint32_t *out)
+bool ProfileStore::slot_address(uint16_t slot, uint32_t *out)
 {
     if (NULL == out)
     {

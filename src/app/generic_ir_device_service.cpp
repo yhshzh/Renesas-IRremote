@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "app/app_json.h"
+#include "app/device_storage_layout.h"
 
 namespace
 {
@@ -41,6 +42,16 @@ const char *const kCommandKeys[] = {
     "button_18",
     "button_19",
     "button_20",
+    "button_21",
+    "button_22",
+    "button_23",
+    "button_24",
+    "button_25",
+    "button_26",
+    "button_27",
+    "button_28",
+    "button_29",
+    "button_30",
 };
 
 const char *const kCommandLabels[] = {
@@ -64,6 +75,16 @@ const char *const kCommandLabels[] = {
     "18",
     "19",
     "20",
+    "21",
+    "22",
+    "23",
+    "24",
+    "25",
+    "26",
+    "27",
+    "28",
+    "29",
+    "30",
 };
 
 static_assert((sizeof(kCommandKeys) / sizeof(kCommandKeys[0])) == APP_GENERIC_IR_COMMAND_COUNT,
@@ -140,6 +161,9 @@ bool normalize_button_name(const char *name, char *out, size_t out_size)
 }
 
 GenericIrDeviceService::GenericIrDeviceService() :
+    active_(false),
+    active_slot_(0U),
+    generation_(1U),
     type_(),
     device_name_(),
     learning_command_(-1),
@@ -152,33 +176,202 @@ GenericIrDeviceService::GenericIrDeviceService() :
     snprintf(device_name_, sizeof(device_name_), "%s", "电视");
 }
 
-void GenericIrDeviceService::begin(ProfileStore &store)
+void GenericIrDeviceService::begin()
 {
-    if (store.load_slot(APP_GENERIC_IR_META_SLOT,
-                        g_generic_profile_buffer,
-                        sizeof(g_generic_profile_buffer)))
+    deactivate();
+}
+
+void GenericIrDeviceService::deactivate()
+{
+    active_ = false;
+    active_slot_ = 0U;
+    generation_ = 1U;
+    learning_command_ = -1;
+    last_key_[0] = '\0';
+    snprintf(type_, sizeof(type_), "%s", "tv");
+    snprintf(device_name_, sizeof(device_name_), "%s", type_label(type_));
+    memset(command_valid_, 0, sizeof(command_valid_));
+    memset(command_names_, 0, sizeof(command_names_));
+    memset(command_protocols_, 0, sizeof(command_protocols_));
+}
+
+bool GenericIrDeviceService::load_from_slot(uint8_t slot,
+                                            const char *metadata_json,
+                                            ProfileStore &store)
+{
+    if ((slot >= APP_PROFILE_SLOT_COUNT) || (NULL == metadata_json))
     {
-        char kind[24] = {};
-        char type[24] = {};
-        if (app_json_get_string(g_generic_profile_buffer, "kind", kind, sizeof(kind)) &&
-            (0 == strcmp(kind, "generic_device")) &&
-            app_json_get_string(g_generic_profile_buffer, "type", type, sizeof(type)))
+        return false;
+    }
+
+    char kind[24] = {};
+    char type[24] = {};
+    bool valid = false;
+    if (!app_json_get_string(metadata_json, "kind", kind, sizeof(kind)) ||
+        (0 != strcmp(kind, "generic_device")) ||
+        !app_json_get_bool(metadata_json, "valid", &valid) ||
+        !valid ||
+        !app_json_get_string(metadata_json, "type", type, sizeof(type)))
+    {
+        return false;
+    }
+
+    const char *normalized = normalize_type(type);
+    if (NULL == normalized)
+    {
+        return false;
+    }
+
+    int32_t stored_generation = 1;
+    if (!app_json_get_int(metadata_json, "generation", &stored_generation) ||
+        (stored_generation <= 0))
+    {
+        stored_generation = 1;
+    }
+
+    active_ = true;
+    active_slot_ = slot;
+    generation_ = static_cast<uint32_t>(stored_generation);
+    learning_command_ = -1;
+    last_key_[0] = '\0';
+    snprintf(type_, sizeof(type_), "%s", normalized);
+    memset(command_valid_, 0, sizeof(command_valid_));
+    memset(command_names_, 0, sizeof(command_names_));
+    memset(command_protocols_, 0, sizeof(command_protocols_));
+    refresh_commands(store);
+    load_names(metadata_json);
+    return true;
+}
+
+uint32_t GenericIrDeviceService::next_generation(ProfileStore &store) const
+{
+    uint32_t latest = 0U;
+    int32_t stored_generation = 0;
+    if (store.load_slot_pair(app_storage::device_meta_a(active_slot_),
+                             app_storage::device_meta_b(active_slot_),
+                             g_generic_profile_buffer,
+                             sizeof(g_generic_profile_buffer)) &&
+        app_json_get_int(g_generic_profile_buffer, "generation", &stored_generation) &&
+        (stored_generation > 0))
+    {
+        latest = static_cast<uint32_t>(stored_generation);
+    }
+
+    for (uint8_t i = 0U; i < APP_GENERIC_IR_COMMAND_COUNT; i++)
+    {
+        stored_generation = 0;
+        if (!store.load_slot(app_storage::device_command(active_slot_, i),
+                             g_generic_profile_buffer,
+                             sizeof(g_generic_profile_buffer)))
         {
-            const char *normalized = normalize_type(type);
-            if (NULL != normalized)
-            {
-                snprintf(type_, sizeof(type_), "%s", normalized);
-            }
+            continue;
+        }
+        if (app_json_get_int(g_generic_profile_buffer, "generation", &stored_generation) &&
+            (stored_generation > 0))
+        {
+            const uint32_t value = static_cast<uint32_t>(stored_generation);
+            latest = (value > latest) ? value : latest;
+        }
+        else
+        {
+            latest = (latest > 0U) ? latest : 1U;
         }
     }
 
-    refresh_commands(store);
+    return (latest >= 0x7FFFFFFEUL) ? 1U : (latest + 1U);
+}
+
+bool GenericIrDeviceService::create_slot(uint8_t slot, const char *type, ProfileStore &store)
+{
+    const char *normalized = normalize_type(type);
+    if ((slot >= APP_PROFILE_SLOT_COUNT) || (NULL == normalized))
+    {
+        return false;
+    }
+
+    active_ = true;
+    active_slot_ = slot;
+    generation_ = next_generation(store);
+    learning_command_ = -1;
+    last_key_[0] = '\0';
+    snprintf(type_, sizeof(type_), "%s", normalized);
+    snprintf(device_name_, sizeof(device_name_), "%s", type_label(type_));
+    memset(command_valid_, 0, sizeof(command_valid_));
+    memset(command_names_, 0, sizeof(command_names_));
+    memset(command_protocols_, 0, sizeof(command_protocols_));
+    return save_meta(store);
+}
+
+bool GenericIrDeviceService::migrate_legacy_slot(uint8_t slot,
+                                                 const char *metadata_json,
+                                                 ProfileStore &store)
+{
+    if ((slot >= APP_LEGACY_PROFILE_SLOT_COUNT) || (NULL == metadata_json))
+    {
+        return false;
+    }
+
+    char type[24] = {};
+    if (!app_json_get_string(metadata_json, "type", type, sizeof(type)))
+    {
+        return false;
+    }
+    const char *normalized = normalize_type(type);
+    if (NULL == normalized)
+    {
+        return false;
+    }
+
+    active_ = true;
+    active_slot_ = slot;
+    generation_ = 1U;
+    learning_command_ = -1;
+    last_key_[0] = '\0';
+    snprintf(type_, sizeof(type_), "%s", normalized);
+    memset(command_valid_, 0, sizeof(command_valid_));
+    memset(command_names_, 0, sizeof(command_names_));
+    memset(command_protocols_, 0, sizeof(command_protocols_));
+
+    bool commands_migrated = true;
+    for (uint8_t i = 0U; i < APP_LEGACY_GENERIC_IR_COMMAND_COUNT; i++)
+    {
+        const GenericIrCommand command = static_cast<GenericIrCommand>(i);
+        if (!store.load_slot(app_storage::legacy_command(type_index(), i),
+                             g_generic_profile_buffer,
+                             sizeof(g_generic_profile_buffer)))
+        {
+            continue;
+        }
+        update_command_summary(command, g_generic_profile_buffer);
+        if (command_valid_[i])
+        {
+            commands_migrated = store.save_slot(command_slot(command), g_generic_profile_buffer) &&
+                                commands_migrated;
+        }
+    }
+
+    load_names(metadata_json);
+    const uint16_t legacy_names = static_cast<uint16_t>(APP_LEGACY_GENERIC_IR_NAME_SLOT_BASE +
+                                                        type_index());
+    if (store.load_slot(legacy_names, g_generic_profile_buffer, sizeof(g_generic_profile_buffer)))
+    {
+        char kind[32] = {};
+        char stored_type[24] = {};
+        if (app_json_get_string(g_generic_profile_buffer, "kind", kind, sizeof(kind)) &&
+            (0 == strcmp(kind, "generic_button_names")) &&
+            app_json_get_string(g_generic_profile_buffer, "type", stored_type, sizeof(stored_type)) &&
+            (0 == strcmp(stored_type, type_)))
+        {
+            load_names(g_generic_profile_buffer);
+        }
+    }
+    return commands_migrated && save_meta(store);
 }
 
 bool GenericIrDeviceService::set_type(const char *type, ProfileStore &store)
 {
     const char *normalized = normalize_type(type);
-    if (NULL == normalized)
+    if (!active_ || (NULL == normalized))
     {
         return false;
     }
@@ -188,36 +381,31 @@ bool GenericIrDeviceService::set_type(const char *type, ProfileStore &store)
         return true;
     }
 
-    char previous_type[sizeof(type_)];
-    snprintf(previous_type, sizeof(previous_type), "%s", type_);
+    const uint8_t slot = active_slot_;
+    generation_ = next_generation(store);
     snprintf(type_, sizeof(type_), "%s", normalized);
+    snprintf(device_name_, sizeof(device_name_), "%s", type_label(type_));
+    memset(command_valid_, 0, sizeof(command_valid_));
+    memset(command_names_, 0, sizeof(command_names_));
+    memset(command_protocols_, 0, sizeof(command_protocols_));
     if (!save_meta(store))
     {
-        snprintf(type_, sizeof(type_), "%s", previous_type);
+        if (store.load_slot_pair(app_storage::device_meta_a(slot),
+                                 app_storage::device_meta_b(slot),
+                                 g_generic_profile_buffer,
+                                 sizeof(g_generic_profile_buffer)))
+        {
+            (void) load_from_slot(slot, g_generic_profile_buffer, store);
+        }
         return false;
     }
-    refresh_commands(store);
     return true;
-}
-
-void GenericIrDeviceService::cycle_type(ProfileStore &store)
-{
-    size_t next = 0U;
-    for (size_t i = 0U; i < (sizeof(kDeviceTypes) / sizeof(kDeviceTypes[0])); i++)
-    {
-        if (0 == strcmp(type_, kDeviceTypes[i]))
-        {
-            next = (i + 1U) % (sizeof(kDeviceTypes) / sizeof(kDeviceTypes[0]));
-            break;
-        }
-    }
-    (void) set_type(kDeviceTypes[next], store);
 }
 
 bool GenericIrDeviceService::start_learning(GenericIrCommand command, AirconIrService &ir)
 {
     const uint8_t index = command_index(command);
-    if (index >= APP_GENERIC_IR_COMMAND_COUNT)
+    if (!active_ || (index >= APP_GENERIC_IR_COMMAND_COUNT))
     {
         return false;
     }
@@ -251,6 +439,8 @@ bool GenericIrDeviceService::handle_capture(AirconIrService &ir,
     const GenericIrCommand command = static_cast<GenericIrCommand>(learning_command_);
     learning_command_ = -1;
     if (!ir.command_profile_json(command_key(command),
+                                 active_slot_,
+                                 generation_,
                                  g_generic_profile_buffer,
                                  sizeof(g_generic_profile_buffer),
                                  error,
@@ -320,7 +510,10 @@ bool GenericIrDeviceService::clear(GenericIrCommand command, ProfileStore &store
 
     snprintf(g_generic_profile_buffer,
              sizeof(g_generic_profile_buffer),
-             "{\"kind\":\"ir_command\",\"version\":1,\"valid\":false,\"key\":\"%s\"}",
+             "{\"kind\":\"ir_command\",\"version\":2,\"valid\":false,"
+             "\"slot\":%u,\"generation\":%lu,\"key\":\"%s\"}",
+             static_cast<unsigned int>(active_slot_),
+             static_cast<unsigned long>(generation_),
              command_key(command));
     if (!store.save_slot(command_slot(command), g_generic_profile_buffer))
     {
@@ -375,24 +568,6 @@ bool GenericIrDeviceService::rename_device(const char *name, ProfileStore &store
         return false;
     }
     return true;
-}
-
-bool GenericIrDeviceService::save_to_slot(uint8_t slot, ProfileStore &store)
-{
-    if (slot >= APP_PROFILE_SLOT_COUNT)
-    {
-        return false;
-    }
-
-    char escaped_device_name[64];
-    app_json_escape(device_name_, escaped_device_name, sizeof(escaped_device_name));
-    snprintf(g_generic_profile_buffer,
-             sizeof(g_generic_profile_buffer),
-             "{\"kind\":\"generic_device\",\"version\":2,\"valid\":true,"
-             "\"type\":\"%s\",\"device_name\":\"%s\"}",
-             type_,
-             escaped_device_name);
-    return store.save_slot(slot, g_generic_profile_buffer);
 }
 
 bool GenericIrDeviceService::next_unlearned(GenericIrCommand *out) const
@@ -497,9 +672,13 @@ void GenericIrDeviceService::state_json(char *out, size_t out_size) const
     app_json_escape(device_name_, escaped_device_name, sizeof(escaped_device_name));
     snprintf(out,
              out_size,
-             "{\"type\":\"%s\",\"type_label\":\"%s\",\"device_name\":\"%s\",\"learning\":%s,"
+             "{\"active\":%s,\"slot\":%u,\"generation\":%lu,"
+             "\"type\":\"%s\",\"type_label\":\"%s\",\"device_name\":\"%s\",\"learning\":%s,"
              "\"learning_key\":\"%s\",\"last_key\":\"%s\","
              "\"learned_count\":%u,\"learned_mask\":%lu}",
+             active_ ? "true" : "false",
+             static_cast<unsigned int>(active_slot_ + 1U),
+             static_cast<unsigned long>(generation_),
              type_,
              type_label(type_),
              escaped_device_name,
@@ -563,21 +742,20 @@ const char *GenericIrDeviceService::type_label(const char *type)
 
 bool GenericIrDeviceService::save_meta(ProfileStore &store)
 {
-    snprintf(g_generic_profile_buffer,
-             sizeof(g_generic_profile_buffer),
-             "{\"kind\":\"generic_device\",\"version\":1,\"type\":\"%s\"}",
-             type_);
-    return store.save_slot(APP_GENERIC_IR_META_SLOT, g_generic_profile_buffer);
-}
+    if (!active_ || (active_slot_ >= APP_PROFILE_SLOT_COUNT))
+    {
+        return false;
+    }
 
-bool GenericIrDeviceService::save_names(ProfileStore &store)
-{
     char escaped_device_name[64];
     app_json_escape(device_name_, escaped_device_name, sizeof(escaped_device_name));
     size_t offset = static_cast<size_t>(snprintf(g_generic_profile_buffer,
                                                  sizeof(g_generic_profile_buffer),
-                                                 "{\"kind\":\"generic_button_names\",\"version\":1,"
+                                                 "{\"kind\":\"generic_device\",\"version\":3,\"valid\":true,"
+                                                 "\"slot\":%u,\"generation\":%lu,"
                                                  "\"type\":\"%s\",\"device_name\":\"%s\"",
+                                                 static_cast<unsigned int>(active_slot_),
+                                                 static_cast<unsigned long>(generation_),
                                                  type_,
                                                  escaped_device_name));
     if (offset >= sizeof(g_generic_profile_buffer))
@@ -598,7 +776,8 @@ bool GenericIrDeviceService::save_names(ProfileStore &store)
                                      ",\"button_%u\":\"%s\"",
                                      static_cast<unsigned int>(i + 1U),
                                      escaped);
-        if ((written < 0) || (static_cast<size_t>(written) >= (sizeof(g_generic_profile_buffer) - offset)))
+        if ((written < 0) ||
+            (static_cast<size_t>(written) >= (sizeof(g_generic_profile_buffer) - offset)))
         {
             return false;
         }
@@ -611,11 +790,17 @@ bool GenericIrDeviceService::save_names(ProfileStore &store)
     }
     g_generic_profile_buffer[offset++] = '}';
     g_generic_profile_buffer[offset] = '\0';
-    const uint8_t slot = static_cast<uint8_t>(APP_GENERIC_IR_NAME_SLOT_BASE + type_index());
-    return store.save_slot(slot, g_generic_profile_buffer);
+    return store.save_slot_pair(app_storage::device_meta_a(active_slot_),
+                                app_storage::device_meta_b(active_slot_),
+                                g_generic_profile_buffer);
 }
 
-void GenericIrDeviceService::load_names(ProfileStore &store)
+bool GenericIrDeviceService::save_names(ProfileStore &store)
+{
+    return save_meta(store);
+}
+
+void GenericIrDeviceService::load_names(const char *metadata_json)
 {
     snprintf(device_name_, sizeof(device_name_), "%s", type_label(type_));
     for (uint8_t i = 0U; i < APP_GENERIC_IR_COMMAND_COUNT; i++)
@@ -627,24 +812,13 @@ void GenericIrDeviceService::load_names(ProfileStore &store)
         }
     }
 
-    const uint8_t slot = static_cast<uint8_t>(APP_GENERIC_IR_NAME_SLOT_BASE + type_index());
-    if (!store.load_slot(slot, g_generic_profile_buffer, sizeof(g_generic_profile_buffer)))
-    {
-        return;
-    }
-
-    char kind[32] = {};
-    char stored_type[24] = {};
-    if (!app_json_get_string(g_generic_profile_buffer, "kind", kind, sizeof(kind)) ||
-        (0 != strcmp(kind, "generic_button_names")) ||
-        !app_json_get_string(g_generic_profile_buffer, "type", stored_type, sizeof(stored_type)) ||
-        (0 != strcmp(stored_type, type_)))
+    if (NULL == metadata_json)
     {
         return;
     }
 
     char stored_device_name[sizeof(device_name_)];
-    if (app_json_get_string(g_generic_profile_buffer,
+    if (app_json_get_string(metadata_json,
                             "device_name",
                             stored_device_name,
                             sizeof(stored_device_name)) &&
@@ -662,7 +836,7 @@ void GenericIrDeviceService::load_names(ProfileStore &store)
         char key[20];
         char stored_name[sizeof(command_names_[0])];
         snprintf(key, sizeof(key), "button_%u", static_cast<unsigned int>(i + 1U));
-        if (app_json_get_string(g_generic_profile_buffer, key, stored_name, sizeof(stored_name)) &&
+        if (app_json_get_string(metadata_json, key, stored_name, sizeof(stored_name)) &&
             ('\0' != stored_name[0]))
         {
             snprintf(command_names_[i], sizeof(command_names_[i]), "%s", stored_name);
@@ -687,7 +861,6 @@ void GenericIrDeviceService::refresh_commands(ProfileStore &store)
             command_protocols_[i][0] = '\0';
         }
     }
-    load_names(store);
 }
 
 void GenericIrDeviceService::update_command_summary(GenericIrCommand command, const char *json)
@@ -701,12 +874,26 @@ void GenericIrDeviceService::update_command_summary(GenericIrCommand command, co
     char kind[24] = {};
     char key[24] = {};
     bool valid = false;
+    int32_t stored_slot = -1;
+    int32_t stored_generation = -1;
     if (!app_json_get_string(json, "kind", kind, sizeof(kind)) ||
         (0 != strcmp(kind, "ir_command")) ||
         !app_json_get_string(json, "key", key, sizeof(key)) ||
         (0 != strcmp(key, command_key(command))) ||
         !app_json_get_bool(json, "valid", &valid) ||
         !valid)
+    {
+        command_valid_[index] = false;
+        command_protocols_[index][0] = '\0';
+        return;
+    }
+
+    const bool has_slot = app_json_get_int(json, "slot", &stored_slot);
+    const bool has_generation = app_json_get_int(json, "generation", &stored_generation);
+    if (!active_ ||
+        (has_slot && (stored_slot != static_cast<int32_t>(active_slot_))) ||
+        (has_generation && (stored_generation != static_cast<int32_t>(generation_))) ||
+        ((!has_slot || !has_generation) && (1U != generation_)))
     {
         command_valid_[index] = false;
         command_protocols_[index][0] = '\0';
@@ -728,20 +915,9 @@ uint8_t GenericIrDeviceService::command_index(GenericIrCommand command)
     return static_cast<uint8_t>(command);
 }
 
-uint8_t GenericIrDeviceService::command_slot(GenericIrCommand command) const
+uint16_t GenericIrDeviceService::command_slot(GenericIrCommand command) const
 {
-    const uint8_t index = command_index(command);
-    if (index < APP_GENERIC_IR_LEGACY_COMMAND_COUNT)
-    {
-        return static_cast<uint8_t>(APP_GENERIC_IR_COMMAND_SLOT_BASE +
-                                    (type_index() * APP_GENERIC_IR_LEGACY_COMMAND_COUNT) +
-                                    index);
-    }
-
-    return static_cast<uint8_t>(APP_GENERIC_IR_EXTRA_COMMAND_SLOT_BASE +
-                                (type_index() *
-                                 (APP_GENERIC_IR_COMMAND_COUNT - APP_GENERIC_IR_LEGACY_COMMAND_COUNT)) +
-                                (index - APP_GENERIC_IR_LEGACY_COMMAND_COUNT));
+    return app_storage::device_command(active_slot_, command_index(command));
 }
 
 uint8_t GenericIrDeviceService::type_index() const

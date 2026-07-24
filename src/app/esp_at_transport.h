@@ -78,15 +78,20 @@ public:
                           size_t password_size) const;
     uint32_t mqtt_status_version() const;
     bool mqtt_connected() const;
+    bool has_pending_packet() const;
     int ble_service_index() const;
     int ble_write_char_index() const;
     int ble_notify_char_index() const;
 
 private:
+    static constexpr uint8_t kDeferredPacketCapacity = 4U;
+
     void send_at(const char *command);
     bool send_at_wait(const char *command, uint32_t timeout_ms, bool record_error = true);
     bool wait_for_at_result(uint32_t timeout_ms);
     bool wait_for_prompt(uint32_t timeout_ms);
+    bool enqueue_received_packet(const char *line);
+    bool dequeue_received_packet(TransportPacket *packet);
     void send_data_command(const char *command, const char *payload);
     void send_ble_data(int conn, const char *payload);
     bool process_line(const char *line, TransportPacket *packet);
@@ -114,6 +119,10 @@ private:
     RaSci9Uart uart_;
     char line_[900];
     size_t line_len_;
+    TransportPacket deferred_packets_[kDeferredPacketCapacity];
+    uint8_t deferred_packet_head_;
+    uint8_t deferred_packet_tail_;
+    uint8_t deferred_packet_count_;
     TransportLink pending_link_;
     char pending_payload_[sizeof(TransportPacket::payload)];
     size_t pending_payload_len_;
@@ -139,6 +148,9 @@ private:
     uint32_t wifi_credentials_version_;
     uint32_t mqtt_status_version_;
     uint32_t at_error_count_;
+    uint32_t mqtt_rx_packet_count_;
+    uint32_t deferred_packet_drop_count_;
+    uint32_t mqtt_publish_preempt_count_;
     char last_at_error_command_[96];
     char last_at_result_[24];
     uint32_t next_wifi_info_query_ms_;

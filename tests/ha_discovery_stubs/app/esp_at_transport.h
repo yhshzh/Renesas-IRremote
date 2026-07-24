@@ -50,6 +50,7 @@ class EspAtTransport
 {
 public:
     bool connected = true;
+    bool pending_packet = false;
     int fail_publish_at = -1;
     int publish_calls = 0;
     uint32_t status_version = 1U;
@@ -65,7 +66,19 @@ public:
 
     bool mqtt_subscribe(const char *topic)
     {
-        subscriptions.push_back((NULL == topic) ? "" : topic);
+        const std::string value = (NULL == topic) ? "" : topic;
+        for (const std::string &subscription : subscriptions)
+        {
+            if (subscription == value)
+            {
+                return true;
+            }
+        }
+        if (subscriptions.size() >= 10U)
+        {
+            return false;
+        }
+        subscriptions.push_back(value);
         return true;
     }
 
@@ -85,6 +98,11 @@ public:
     bool mqtt_connected() const
     {
         return connected;
+    }
+
+    bool has_pending_packet() const
+    {
+        return pending_packet;
     }
 
     void reset_wifi() {}

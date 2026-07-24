@@ -69,7 +69,13 @@ public:
     bool apply_state_json(const char *json, char *error, size_t error_size);
     bool restore_state_json(const char *json, char *error, size_t error_size);
     void profile_json(char *out, size_t out_size) const;
-    bool command_profile_json(const char *key, char *out, size_t out_size, char *error, size_t error_size) const;
+    bool command_profile_json(const char *key,
+                              uint8_t logical_slot,
+                              uint32_t generation,
+                              char *out,
+                              size_t out_size,
+                              char *error,
+                              size_t error_size) const;
     bool send_command_json(const char *json, char *error, size_t error_size);
     void state_json(char *out, size_t out_size, const char *kind) const;
     void status(AirconStatus *out) const;
