@@ -241,6 +241,7 @@ set_source_files_properties(
 target_sources(${PROJECT_NAME}.elf PRIVATE ${IRREMOTEESP8266_RA_SOURCES} ${ASTRA_UI_SOURCES})
 target_sources(${PROJECT_NAME}.elf PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/src/app/app_identity.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/app/generic_ir_device_service.cpp
 )
 
 target_include_directories(${PROJECT_NAME}.elf

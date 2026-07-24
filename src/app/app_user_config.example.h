@@ -18,7 +18,7 @@
 // generated from the RA4M2 unique ID so one firmware image can be flashed to
 // multiple boards. Rename the discovered devices and entities in Home Assistant.
 
-#define APP_HA_AUTO_CONNECT_WIFI 0
+#define APP_HA_AUTO_CONNECT_WIFI 1
 #define APP_HA_AUTO_CONNECT_MQTT 1
 
 #endif

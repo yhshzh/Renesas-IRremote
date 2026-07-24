@@ -6,6 +6,7 @@
 
 #include "app/aircon_ir_service.h"
 #include "app/esp_at_transport.h"
+#include "app/generic_ir_device_service.h"
 #include "app/home_assistant_bridge.h"
 #include "app/local_ui.h"
 #include "app/profile_store.h"
@@ -23,8 +24,12 @@ private:
 
     void service_ui_during_transport_wait();
     void handle_packet(const TransportPacket &packet);
+    bool handle_ha_generic_packet(const TransportPacket &packet);
     bool handle_ha_slot_packet(const TransportPacket &packet);
     void handle_local_action(LocalUiAction action);
+    void handle_generic_action(GenericIrCommand command);
+    bool start_generic_learning(GenericIrCommand command);
+    bool send_generic_command(GenericIrCommand command);
     bool apply_local_ac_command(const char *json, const char *notice);
     bool require_ac_profile();
     void make_state_json(char *payload, size_t payload_size, const char *kind);
@@ -35,9 +40,11 @@ private:
     void refresh_profile_slot_summaries();
     void update_profile_slot_summary_from_json(uint8_t slot, const char *json);
     void clear_profile_slot_summary(uint8_t slot);
+    bool save_generic_to_active_slot();
     bool matches_ha_topic(const char *topic, const char *suffix) const;
     bool parse_slot_number(const char *value, uint8_t *slot) const;
     void publish_ha_slot_state_if_needed(bool force);
+    void publish_ha_generic_state_if_needed(bool force);
     void update_local_ui_context();
     bool connect_configured_wifi();
     bool load_wifi_config(char *ssid, size_t ssid_size, char *password, size_t password_size);
@@ -46,16 +53,19 @@ private:
     void save_profile_to_flash();
     void broadcast_state(const char *kind);
     void broadcast_ack(const char *kind);
+    void broadcast_error(const char *code);
     void send_error(const TransportLink &link, const char *code);
     void send_ack(const TransportLink &link, const char *kind);
 
     EspAtTransport transport_;
     AirconIrService ir_;
+    GenericIrDeviceService generic_;
     HomeAssistantBridge ha_;
     ProfileStore profile_store_;
     LocalUi ui_;
     uint8_t active_slot_;
     bool slot_valid_[APP_PROFILE_SLOT_COUNT];
+    bool slot_generic_[APP_PROFILE_SLOT_COUNT];
     char slot_protocols_[APP_PROFILE_SLOT_COUNT][24];
     uint8_t last_ha_active_slot_;
     uint32_t last_wifi_status_version_;
@@ -63,6 +73,8 @@ private:
     uint32_t last_mqtt_status_version_;
     bool last_ha_learning_;
     bool ha_slot_state_dirty_;
+    bool ha_generic_state_dirty_;
+    LocalUiAction deferred_ui_action_;
 };
 
 #endif

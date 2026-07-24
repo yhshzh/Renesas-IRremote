@@ -1,11 +1,14 @@
 # Renesas_IRremote
 
+Smart RA4M2 infrared remote with OLED UI, device learning and Home Assistant integration.
+
 Firmware for an RA4M2-based IR learning and transmission board. The board uses an onboard ESP-AT module for WiFi TCP, BLE GATT, and MQTT, and is intended to be managed primarily from Home Assistant.
 
 ## Features
 
 - Learn IR frames from an onboard IR receiver
 - Transmit air-conditioner IR commands using IRremoteESP8266
+- Match TVs, set-top boxes, audio systems, fans, and other IR devices with up to 20 dynamically named learned keys
 - WiFi AP/TCP control via ESP-AT
 - BLE GATT control via ESP-AT
 - Home Assistant MQTT Discovery integration for climate, learning, and advanced A/C options
@@ -184,7 +187,7 @@ A Chinese Home Assistant dashboard template is available at
 ## Local OLED UI
 
 The local UI is implemented with `third_party/oled-ui-astra`. The main page is
-a horizontal tile menu with five pages: A/C, Learn, Slots, Network, and More.
+a horizontal tile menu with A/C, Device, Slots, Network, and More pages.
 The tile titles update with the current temperature, learning state, active
 slot, and network state.
 
@@ -199,8 +202,18 @@ fan, swing, and sync actions. Learn and Slots expose multiple W25Q64 profile
 slots, learning start/stop, slot switching, and slot reload. Network shows
 WiFi, MQTT, Home Assistant, and BLE status plus sync/reset actions. More covers
 `turbo`, `quiet`, `econo`, `light`, `filter`, `clean`, `beep`, and `ifeel`.
+The Device page supports `TV`, `set-top box`, `audio`, `fan`, and `other`
+device types. Each type keeps its own learned key bank. Enable learning mode
+and select one of ten keys (`power`, `mute`,
+volume/channel up/down, up/down, OK, and back) to capture it; disable learning
+mode to transmit the stored key. Recognized protocols use the matching
+IRremoteESP8266 sender and unknown protocols fall back to the captured raw
+waveform. Device metadata and every key are stored in separate W25Q64 sectors.
 Successful local A/C changes send IR, save the W25Q64 profile, and publish the
 same state/profile updates used by Home Assistant.
+Home Assistant discovery also creates the generic device type selector, ten
+send buttons, ten learn buttons, and learned/learning status sensors. The
+Chinese dashboard template includes a dedicated generic-device view.
 The `diag` response includes local UI readiness, OLED SPI error counters, and
 button event counters for board bring-up.
 The Chinese OLED font is generated from `src/app/astra_ui_font.map`; update the

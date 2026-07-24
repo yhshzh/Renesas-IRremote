@@ -9,9 +9,57 @@
 
 namespace
 {
+char g_command_raw_hex[(APP_GENERIC_IR_MAX_RAW_ENTRIES * 4U) + 1U];
+
 const char *bool_text(bool value)
 {
     return value ? "true" : "false";
+}
+
+int hex_digit(char value)
+{
+    if ((value >= '0') && (value <= '9'))
+    {
+        return value - '0';
+    }
+    if ((value >= 'a') && (value <= 'f'))
+    {
+        return value - 'a' + 10;
+    }
+    if ((value >= 'A') && (value <= 'F'))
+    {
+        return value - 'A' + 10;
+    }
+    return -1;
+}
+
+bool parse_u64_hex(const char *text, uint64_t *out)
+{
+    if ((NULL == text) || (NULL == out))
+    {
+        return false;
+    }
+
+    if (('0' == text[0]) && (('x' == text[1]) || ('X' == text[1])))
+    {
+        text += 2;
+    }
+
+    uint64_t value = 0ULL;
+    bool any = false;
+    while ('\0' != *text)
+    {
+        const int digit = hex_digit(*text++);
+        if (digit < 0)
+        {
+            return false;
+        }
+        value = (value << 4U) | static_cast<uint64_t>(digit);
+        any = true;
+    }
+
+    *out = value;
+    return any;
 }
 
 void float1_text(float value, char *out, size_t out_size)
@@ -156,14 +204,22 @@ bool is_coolix_family(decode_type_t protocol)
 AirconIrService::AirconIrService() :
     receiver_(APP_IR_RX_PIN, APP_IR_RECV_BUFFER_SIZE, APP_IR_RECV_TIMEOUT_MS),
     ac_sender_(APP_IR_TX_PIN),
+    generic_sender_(APP_IR_TX_PIN),
     results_(),
     current_state_(),
     previous_state_(),
     last_frame_(),
-    learning_(false),
+    learning_mode_(IrLearningMode::None),
     receiver_enabled_(false),
     current_state_valid_(false),
-    previous_state_valid_(false)
+    previous_state_valid_(false),
+    command_capture_ready_(false),
+    command_capture_valid_(false),
+    command_protocol_(UNKNOWN),
+    command_value_(0ULL),
+    command_bits_(0U),
+    command_raw_length_(0U),
+    command_raw_()
 {
     last_frame_.decode_type = UNKNOWN;
     last_frame_.value = 0ULL;
@@ -176,6 +232,7 @@ void AirconIrService::begin()
 {
     IRac::initState(&current_state_);
     IRac::initState(&previous_state_);
+    generic_sender_.begin();
 }
 
 void AirconIrService::start_learning()
@@ -190,12 +247,29 @@ void AirconIrService::start_learning()
         receiver_.resume();
     }
 
-    learning_ = true;
+    learning_mode_ = IrLearningMode::Aircon;
+    clear_command_capture();
+}
+
+void AirconIrService::start_command_learning()
+{
+    if (!receiver_enabled_)
+    {
+        receiver_.enableIRIn(true);
+        receiver_enabled_ = true;
+    }
+    else
+    {
+        receiver_.resume();
+    }
+
+    clear_command_capture();
+    learning_mode_ = IrLearningMode::GenericCommand;
 }
 
 void AirconIrService::stop_learning()
 {
-    learning_ = false;
+    learning_mode_ = IrLearningMode::None;
     if (receiver_enabled_)
     {
         receiver_.disableIRIn();
@@ -205,7 +279,32 @@ void AirconIrService::stop_learning()
 
 bool AirconIrService::is_learning() const
 {
-    return learning_;
+    return IrLearningMode::None != learning_mode_;
+}
+
+IrLearningMode AirconIrService::learning_mode() const
+{
+    return learning_mode_;
+}
+
+bool AirconIrService::command_capture_ready() const
+{
+    return command_capture_ready_;
+}
+
+bool AirconIrService::command_capture_valid() const
+{
+    return command_capture_valid_;
+}
+
+void AirconIrService::clear_command_capture()
+{
+    command_capture_ready_ = false;
+    command_capture_valid_ = false;
+    command_protocol_ = UNKNOWN;
+    command_value_ = 0ULL;
+    command_bits_ = 0U;
+    command_raw_length_ = 0U;
 }
 
 void AirconIrService::clear_profile()
@@ -223,7 +322,7 @@ void AirconIrService::clear_profile()
 
 bool AirconIrService::poll()
 {
-    if (!learning_)
+    if (IrLearningMode::None == learning_mode_)
     {
         return false;
     }
@@ -239,17 +338,190 @@ bool AirconIrService::poll()
     last_frame_.rawlen = results_.rawlen;
     last_frame_.overflow = results_.overflow;
 
-    stdAc::state_t decoded_state;
-    if (decode_ac_state(results_, &decoded_state))
+    const IrLearningMode completed_mode = learning_mode_;
+    if (IrLearningMode::GenericCommand == completed_mode)
     {
-        current_state_ = decoded_state;
-        previous_state_ = decoded_state;
-        current_state_valid_ = true;
-        previous_state_valid_ = true;
+        command_capture_ready_ = true;
+        command_protocol_ = results_.decode_type;
+        command_value_ = results_.value;
+        command_bits_ = results_.bits;
+        const bool protocol_valid = (UNKNOWN != command_protocol_) &&
+                                    (command_bits_ > 0U) &&
+                                    (command_bits_ <= 64U);
+
+        const uint16_t available = (results_.rawlen > kStartOffset) ?
+                                   static_cast<uint16_t>(results_.rawlen - kStartOffset) : 0U;
+        if (!results_.overflow && (available > 0U) && (available <= APP_GENERIC_IR_MAX_RAW_ENTRIES))
+        {
+            command_raw_length_ = available;
+            for (uint16_t i = 0U; i < available; i++)
+            {
+                const uint32_t usecs = static_cast<uint32_t>(results_.rawbuf[i + kStartOffset]) * kRawTick;
+                command_raw_[i] = static_cast<uint16_t>((usecs > 0xFFFFU) ? 0xFFFFU : usecs);
+            }
+        }
+        command_capture_valid_ = protocol_valid || (command_raw_length_ > 0U);
+    }
+    else
+    {
+        stdAc::state_t decoded_state;
+        if (decode_ac_state(results_, &decoded_state))
+        {
+            current_state_ = decoded_state;
+            previous_state_ = decoded_state;
+            current_state_valid_ = true;
+            previous_state_valid_ = true;
+        }
     }
 
     stop_learning();
     return true;
+}
+
+bool AirconIrService::command_profile_json(const char *key,
+                                           char *out,
+                                           size_t out_size,
+                                           char *error,
+                                           size_t error_size) const
+{
+    if ((NULL == key) || ('\0' == key[0]) || (NULL == out) || (0U == out_size))
+    {
+        set_error(error, error_size, "bad_command_capture");
+        return false;
+    }
+    out[0] = '\0';
+
+    if (!command_capture_ready_ || !command_capture_valid_)
+    {
+        set_error(error, error_size, command_capture_ready_ ? "unsupported_command" : "no_command_capture");
+        return false;
+    }
+
+    char value[24];
+    value_hex(command_value_, value, sizeof(value));
+    const String protocol = typeToString(command_protocol_);
+    int written = snprintf(out,
+                           out_size,
+                           "{\"kind\":\"ir_command\",\"version\":1,\"valid\":true,"
+                           "\"key\":\"%s\",\"protocol\":\"%s\",\"bits\":%u,"
+                           "\"value\":\"%s\",\"hz\":%u,\"raw\":\"",
+                           key,
+                           protocol.c_str(),
+                           static_cast<unsigned int>(command_bits_),
+                           value,
+                           static_cast<unsigned int>(APP_GENERIC_IR_CARRIER_HZ));
+    if ((written < 0) || (static_cast<size_t>(written) >= out_size))
+    {
+        out[0] = '\0';
+        set_error(error, error_size, "command_too_long");
+        return false;
+    }
+
+    size_t offset = static_cast<size_t>(written);
+    for (uint16_t i = 0U; i < command_raw_length_; i++)
+    {
+        if ((offset + 4U + 3U) >= out_size)
+        {
+            out[0] = '\0';
+            set_error(error, error_size, "command_too_long");
+            return false;
+        }
+        written = snprintf(out + offset, out_size - offset, "%04X", command_raw_[i]);
+        if (4 != written)
+        {
+            out[0] = '\0';
+            set_error(error, error_size, "command_encode_failed");
+            return false;
+        }
+        offset += 4U;
+    }
+
+    snprintf(out + offset, out_size - offset, "\"}\n");
+    set_error(error, error_size, "");
+    return true;
+}
+
+bool AirconIrService::send_command_json(const char *json, char *error, size_t error_size)
+{
+    if (NULL == json)
+    {
+        set_error(error, error_size, "bad_command_json");
+        return false;
+    }
+
+    bool valid = false;
+    if (!app_json_get_bool(json, "valid", &valid) || !valid)
+    {
+        set_error(error, error_size, "command_not_learned");
+        return false;
+    }
+
+    char protocol_text[40] = {};
+    char value_text[24] = {};
+    int32_t bits = 0;
+    int32_t hz = static_cast<int32_t>(APP_GENERIC_IR_CARRIER_HZ);
+    const bool has_protocol = app_json_get_string(json, "protocol", protocol_text, sizeof(protocol_text));
+    const bool has_value = app_json_get_string(json, "value", value_text, sizeof(value_text));
+    (void) app_json_get_int(json, "bits", &bits);
+    (void) app_json_get_int(json, "hz", &hz);
+
+    bool sent = false;
+    uint64_t value = 0ULL;
+    if (has_protocol && has_value && (bits > 0) && (bits <= 64) && parse_u64_hex(value_text, &value))
+    {
+        const decode_type_t protocol = strToDecodeType(protocol_text);
+        if (UNKNOWN != protocol)
+        {
+            sent = generic_sender_.send(protocol, value, static_cast<uint16_t>(bits), 0U);
+        }
+    }
+
+    if (!sent)
+    {
+        g_command_raw_hex[0] = '\0';
+        if (!app_json_get_string(json, "raw", g_command_raw_hex, sizeof(g_command_raw_hex)))
+        {
+            set_error(error, error_size, "no_raw_command");
+            return false;
+        }
+
+        const size_t raw_chars = strlen(g_command_raw_hex);
+        if ((0U == raw_chars) || (0U != (raw_chars % 4U)))
+        {
+            set_error(error, error_size, "bad_raw_command");
+            return false;
+        }
+
+        const size_t raw_length = raw_chars / 4U;
+        if (raw_length > APP_GENERIC_IR_MAX_RAW_ENTRIES)
+        {
+            set_error(error, error_size, "raw_command_too_long");
+            return false;
+        }
+
+        for (size_t i = 0U; i < raw_length; i++)
+        {
+            uint16_t entry = 0U;
+            for (size_t digit_index = 0U; digit_index < 4U; digit_index++)
+            {
+                const int digit = hex_digit(g_command_raw_hex[(i * 4U) + digit_index]);
+                if (digit < 0)
+                {
+                    set_error(error, error_size, "bad_raw_command");
+                    return false;
+                }
+                entry = static_cast<uint16_t>((entry << 4U) | static_cast<uint16_t>(digit));
+            }
+            command_raw_[i] = entry;
+        }
+
+        const uint16_t carrier = static_cast<uint16_t>((hz > 0) && (hz <= 65000) ? hz : APP_GENERIC_IR_CARRIER_HZ);
+        generic_sender_.sendRaw(command_raw_, static_cast<uint16_t>(raw_length), carrier);
+        sent = true;
+    }
+
+    set_error(error, error_size, sent ? "" : "send_failed");
+    return sent;
 }
 
 bool AirconIrService::apply_state_json(const char *json, char *error, size_t error_size)
@@ -367,7 +639,7 @@ void AirconIrService::state_json(char *out, size_t out_size, const char *kind) c
              "\"clock\":%d,\"command\":%d,\"ifeel\":%s,"
              "\"sensor_temperature\":%s}}\n",
              (NULL == kind) ? "state" : kind,
-             bool_text(learning_),
+             bool_text(IrLearningMode::Aircon == learning_mode_),
              frame_protocol.c_str(),
              static_cast<unsigned int>(last_frame_.bits),
              value,
@@ -406,7 +678,7 @@ void AirconIrService::status(AirconStatus *out) const
 
     memset(out, 0, sizeof(*out));
     out->valid = current_state_valid_;
-    out->learning = learning_;
+    out->learning = (IrLearningMode::Aircon == learning_mode_);
     snprintf(out->protocol, sizeof(out->protocol), "%s", typeToString(current_state_.protocol).c_str());
     out->power = current_state_.power;
     snprintf(out->mode, sizeof(out->mode), "%s", mode_name(current_state_.mode));

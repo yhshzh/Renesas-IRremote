@@ -108,9 +108,12 @@ ra4m2_ir/<short_id>/status = online/offline
 - `switch` 实体：`学习红外`，用于在 HA 中开始/停止学习
 - `select` 实体：`左右扫风`
 - `button` 实体：`同步状态`、`重连 WiFi`、`重启配网`
+- 通用设备实体：设备类型下拉框、设备名称、`新增按键`、最多 20 个动态发送
+  按钮及对应的按键名称输入框，以及已学习按键和学习状态传感器
 - 槽位实体：`当前槽位` 下拉选择、`学习槽位1` 到 `学习槽位4` 按钮、
   `槽位1协议` 到 `槽位4协议`、`槽位数量` 和 `槽位学习中` 诊断状态。每个
-  槽位协议传感器显示当前协议名；未学习时显示 `未学习`
+  槽位协议传感器对空调显示协议名，对通用设备显示设备名称；未配置时显示
+  `未学习`
 - 诊断实体：`已学习遥控器`、`红外协议`、`最后红外帧`、`WiFi 地址`、
   `MQTT 已连接`
 
@@ -131,6 +134,9 @@ HA 命令 topic：
 <base>/action/ble_reset/set   PRESS
 <base>/profile/active_slot/set      槽位1|槽位2|槽位3|槽位4
 <base>/profile/slot/<n>/learn/set   PRESS，其中 n=1..4
+<base>/device/type/set              电视|机顶盒|音响|风扇|其他
+<base>/device/command/<key>/send    PRESS
+<base>/device/command/<key>/learn   PRESS
 ```
 
 其中 `<flag>` 包括 `quiet`、`turbo`、`econo`、`light`、`filter`、
@@ -164,6 +170,12 @@ HA 命令 topic：
 <base>/profile/slot_count/state
 <base>/profile/slot_learning/state
 <base>/profile/slot/<n>/protocol/state
+<base>/device/type/state
+<base>/device/learned_count/state
+<base>/device/learned/state
+<base>/device/learning/state
+<base>/device/command/<key>/learned
+<base>/device/command/<key>/protocol
 <base>/event
 <base>/error
 ```
@@ -173,14 +185,19 @@ HA 命令 topic：
 同时也会写入板载 W25Q64。如果收到的 retained profile 中 `valid=false`，
 固件会清空当前内存中的空调 profile 并发布状态，不会发射红外。
 
-本地 W25Q64 当前使用最后一个 4KB sector：
+本地 W25Q64 从末尾向前分配独立的 4KB sector：
 
 ```text
-offset: 0x007FF000
-size:   4096 bytes
+slot 0..3: 设备槽位 1..4，可保存空调 profile 或通用设备类型/名称
+slot 4:    WiFi 配置
+slot 5:    通用设备类型
+slot 6..55: 电视、机顶盒、音响、风扇、其他设备各自原有的按键 1..10
+slot 56..60: 五类通用设备的设备名称和按键名称
+slot 61..110: 五类通用设备新增的按键 11..20
+slot n offset: 0x007FF000 - n * 0x1000
 ```
 
-sector 内保存 `magic/version/sequence/length/crc32 + ac_profile JSON`。板子
+每个 sector 内保存 `magic/version/sequence/length/crc32 + JSON`。板子
 启动时会先从 W25Q64 恢复 profile；如果 broker 里还有 retained profile，
 重连 MQTT 后也会订阅 `<base>/ac/1/profile` 并恢复/回写本地 flash。恢复
 profile 只更新内部状态，不会发射红外，因此重启后可以在 Home Assistant 和
@@ -188,17 +205,20 @@ profile 只更新内部状态，不会发射红外，因此重启后可以在 Ho
 
 ## OLED 本机 UI
 
-本机 OLED UI 使用 `third_party/oled-ui-astra` 实现，和 Home Assistant 使用
-同一个内部空调状态：
+本机 OLED UI 使用 `third_party/oled-ui-astra` 实现，和 Home Assistant 共享
+空调状态、通用设备类型和已学习按键状态：
 
-- 主界面是横向磁贴菜单：`空调`、`学习`、`槽位`、`联网`、`更多`，磁贴标题
-  会随当前温度、学习状态、槽位和联网状态动态变化。
+- 主界面是横向磁贴菜单：`空调`、`设备`、`槽位`、`联网`、`更多`，磁贴标题
+  会随当前温度、通用设备已学习按键数、槽位和联网状态动态变化。
 - `Select`：固定移动到上一项。
 - `OK/Confirm`：短按执行当前命令或进入当前页面，长按返回上一级页面。
 - `Back`：固定移动到下一项。
 - `空调` 页面显示当前槽位、学习状态、开关、温度、模式、风速、上下/左右
   摆风和同步。
-- `学习` 和 `槽位` 页面提供学习开始/停止、多槽位切换和当前槽位加载。
+- `设备` 页面可选择电视、机顶盒、音响、风扇或其他设备，最多逐个学习 20
+  个按键；学习一个按键后立即增加一项，名称可由 HA 修改。
+- `槽位` 页面可保存空调或通用设备。第一次确认切换槽位；空调槽位再次确认
+  开始/停止空调学习，通用设备槽位再次确认新增按键。
 - `联网` 页面显示 WiFi/MQTT/Home Assistant/BLE 状态，并提供同步、WiFi
   重置和 BLE 重置。
 - `更多` 页面提供 `turbo`、`quiet`、`econo`、
@@ -281,6 +301,31 @@ BLE 输入只接受配置的 write characteristic index；ESP-AT 在开启通知
 ```json
 {"kind":"diag"}
 ```
+
+查询电视等通用红外设备状态：
+
+```json
+{"kind":"device_get_state"}
+```
+
+设置设备类型：
+
+```json
+{"kind":"device_set_type","device_type":"tv"}
+```
+
+设备类型支持 `tv`、`set_top_box`、`audio`、`fan`、`other`，也接受 Home
+Assistant 使用的中文名称。学习和发送通用设备按键：
+
+```json
+{"kind":"device_learn","key":"power"}
+{"kind":"device_send","key":"power"}
+{"kind":"device_clear","key":"power"}
+```
+
+`key` 支持 `power`、`mute`、`volume_up`、`volume_down`、`channel_up`、
+`channel_down`、`up`、`down`、`ok`、`back`。学习成功后，识别出的协议、
+数值和原始波形会一起保存；发送时可在协议发送失败时回退到原始波形。
 
 开始学习一帧红外：
 

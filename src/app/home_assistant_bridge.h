@@ -6,6 +6,7 @@
 
 #include "app/aircon_ir_service.h"
 #include "app/esp_at_transport.h"
+#include "app/generic_ir_device_service.h"
 
 struct HomeAssistantStatus
 {
@@ -36,6 +37,7 @@ public:
                             bool learning,
                             const bool *slot_valid,
                             const char slot_protocols[][24]);
+    bool publish_generic_state(EspAtTransport &transport, const GenericIrDeviceStatus &status);
     void publish_ack(EspAtTransport &transport, const char *kind);
     void status(HomeAssistantStatus *out) const;
 
@@ -43,6 +45,7 @@ private:
     bool should_enable() const;
     void ensure_mqtt(EspAtTransport &transport);
     void publish_discovery(EspAtTransport &transport);
+    void publish_generic_discovery(EspAtTransport &transport, const GenericIrDeviceStatus &status);
     void publish_availability(EspAtTransport &transport, bool online);
     void publish_network_state(EspAtTransport &transport);
     void subscribe_commands(EspAtTransport &transport);

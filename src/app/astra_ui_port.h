@@ -31,5 +31,7 @@ void astra_ui_port_poll_buttons();
 bool astra_ui_port_take_event(AstraUiButtonEvent event);
 void astra_ui_port_status(AstraUiPortStatus *out);
 const uint8_t *astra_ui_port_main_font();
+uint16_t astra_ui_port_text_width(const char *text);
+void astra_ui_port_draw_text(float x, float y, const char *text);
 
 #endif

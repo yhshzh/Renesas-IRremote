@@ -48,6 +48,7 @@ public:
 
     void begin();
     void set_idle_callback(IdleCallback callback, void *context);
+    void cancel_active_wait();
     bool poll(TransportPacket *packet);
     void send(const TransportLink &link, const char *payload);
     void broadcast(const char *payload);
@@ -145,6 +146,7 @@ private:
     IdleCallback idle_callback_;
     void *idle_context_;
     uint32_t last_idle_callback_ms_;
+    bool wait_cancel_requested_;
 };
 
 #endif

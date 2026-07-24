@@ -195,7 +195,8 @@ EspAtTransport::EspAtTransport() :
     wifi_status_version_(0U),
     idle_callback_(NULL),
     idle_context_(NULL),
-    last_idle_callback_ms_(0U)
+    last_idle_callback_ms_(0U),
+    wait_cancel_requested_(false)
 {
 }
 
@@ -204,6 +205,11 @@ void EspAtTransport::set_idle_callback(IdleCallback callback, void *context)
     idle_callback_ = callback;
     idle_context_ = context;
     last_idle_callback_ms_ = 0U;
+}
+
+void EspAtTransport::cancel_active_wait()
+{
+    wait_cancel_requested_ = true;
 }
 
 void EspAtTransport::begin()
@@ -707,6 +713,7 @@ bool EspAtTransport::send_at_wait(const char *command, uint32_t timeout_ms, bool
 
 bool EspAtTransport::wait_for_at_result(uint32_t timeout_ms)
 {
+    wait_cancel_requested_ = false;
     const uint32_t start = millis();
     char response[128];
     size_t response_len = 0U;
@@ -717,6 +724,12 @@ bool EspAtTransport::wait_for_at_result(uint32_t timeout_ms)
         if (!uart_.read(&value))
         {
             service_idle();
+            if (wait_cancel_requested_)
+            {
+                wait_cancel_requested_ = false;
+                copy_text(last_at_result_, sizeof(last_at_result_), "cancelled");
+                return false;
+            }
             continue;
         }
 
@@ -760,6 +773,12 @@ bool EspAtTransport::wait_for_at_result(uint32_t timeout_ms)
             process_mqtt_line(response);
             response_len = 0U;
             service_idle();
+            if (wait_cancel_requested_)
+            {
+                wait_cancel_requested_ = false;
+                copy_text(last_at_result_, sizeof(last_at_result_), "cancelled");
+                return false;
+            }
             continue;
         }
 
@@ -779,6 +798,7 @@ bool EspAtTransport::wait_for_at_result(uint32_t timeout_ms)
 
 bool EspAtTransport::wait_for_prompt(uint32_t timeout_ms)
 {
+    wait_cancel_requested_ = false;
     const uint32_t start = millis();
     uint8_t value = 0U;
 
@@ -804,6 +824,11 @@ bool EspAtTransport::wait_for_prompt(uint32_t timeout_ms)
         else
         {
             service_idle();
+            if (wait_cancel_requested_)
+            {
+                wait_cancel_requested_ = false;
+                return false;
+            }
         }
     }
 
@@ -1320,10 +1345,15 @@ void EspAtTransport::process_wifi_line(const char *line)
         char ip[24];
         if (copy_quoted_field(line + 13, ip, sizeof(ip)))
         {
-            set_wifi_ip(station_ip_, sizeof(station_ip_), ip);
             if (('\0' != ip[0]) && (0 != strcmp(ip, "0.0.0.0")))
             {
+                set_wifi_ip(station_ip_, sizeof(station_ip_), ip);
                 station_has_ip();
+            }
+            else
+            {
+                station_connected_ = false;
+                set_wifi_ip(station_ip_, sizeof(station_ip_), "");
             }
         }
     }
