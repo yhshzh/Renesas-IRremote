@@ -16,23 +16,41 @@ def main() -> int:
         encoding="utf-8",
     )
     lines = completed.stdout.splitlines()
+    assert "DISCOVERY_PREEMPT\t0" in lines
+    sliced = next(line for line in lines if line.startswith("DISCOVERY_SLICED\t")).split("\t")
+    assert sliced[1] == "1", sliced
+    assert 1 <= int(sliced[2]) < 200, sliced
+    assert sliced[3] == "1", sliced
     success = next(line for line in lines if line.startswith("SUCCESS\t")).split("\t")
     assert success[1:] == ["1", "1", "1", "188", "72", "9"], success
     assert "RETRY_FIRST\t0" in lines
     assert "RETRY_SECOND\t1" in lines
     assert "PREEMPT\t0\t1\tra4m2_ir/84ffc3c2/learn/state" in lines
-    assert "GENERIC_FAST\t1\tra4m2_ir/84ffc3c2/device/last_action/state\t主页" in lines
-    assert "DISCOVERY_STABLE\t0" in lines
-    assert "DISCOVERY_CHANGED\t60" in lines
-    assert "SLOT_FAST\t1\tra4m2_ir/84ffc3c2/profile/active_slot/state\t槽位10" in lines
+    assert "GENERIC_FAST\t1\t1\tra4m2_ir/84ffc3c2/device/last_action/state\t主页" in lines
+    assert "GENERIC_RENAME\t6\t2" in lines
+    assert "GENERIC_TO_AIRCON\t4\t1\t1\t1\t1\t1\t1" in lines
+    assert "AIRCON_TO_GENERIC\t4\t1\t1\t1\t1\t1" in lines
+    assert "SLOT_DELTA\t1\tra4m2_ir/84ffc3c2/profile/active_slot/state\t槽位9" in lines
+    assert (
+        "SLOT_PROTOCOL_DELTA\t1\t"
+        "ra4m2_ir/84ffc3c2/profile/slot/10/protocol/state\t电视-已学习"
+    ) in lines
+    assert "RECONNECT_FULL\t1\t330\t188\t72\t1\t1\t1" in lines
     assert "GENERIC_RETRY_FIRST\t0" in lines
     assert "GENERIC_RETRY_SECOND\t1\tra4m2_ir/84ffc3c2/device/last_action/state" in lines
-    temperature = next(line for line in lines if line.startswith("TEMP_COMMAND\t")).split("\t")
-    assert temperature[1:5] == ["1", "1", "1", "1"], temperature
-    assert json.loads(temperature[5])["degrees"] == 26
-    mode = next(line for line in lines if line.startswith("MODE_COMMAND\t")).split("\t")
-    assert mode[1:5] == ["1", "1", "2", "2"], mode
-    assert json.loads(mode[5]) == {"kind": "ac_set", "power": True, "mode": "heat"}
+
+    ac_cases = [line.split("\t") for line in lines if line.startswith("AC_CASE\t")]
+    assert len(ac_cases) == 49, len(ac_cases)
+    assert len({case[1] for case in ac_cases}) == len(ac_cases)
+    for case in ac_cases:
+        assert case[2:6] == ["1", "1", "1", "1"], case
+        assert case[6] == case[7], case
+        assert case[8:11] == ["1", "1", "1"], case
+        assert int(case[11]) <= 6, case
+    repeated_temperature = next(case for case in ac_cases if case[1] == "temperature_repeat")
+    assert repeated_temperature[11] == "1", repeated_temperature
+    ac_multi = next(line for line in lines if line.startswith("AC_MULTI\t")).split("\t")
+    assert ac_multi[1:] == ["1", "1", "1", "1", "1", "1", "1"], ac_multi
 
     records = []
     removed_topics = set()
@@ -151,9 +169,47 @@ def main() -> int:
         assert f"button.{object_prefix}_device_button_{index}" in dashboard
         assert f"text.{object_prefix}_device_button_{index}_name" in dashboard
 
+    aircon_source = (repository / "src" / "app" / "aircon_ir_service.cpp").read_text(
+        encoding="utf-8"
+    )
+    apply_body = aircon_source.split("bool AirconIrService::apply_state_json", 1)[1].split(
+        "bool AirconIrService::restore_state_json", 1
+    )[0]
+    assert apply_body.count("send_current_state(") == 1
+    assert "rollback_state" in apply_body
+    assert "current_state_ = next_state" in apply_body
+
+    bridge_source = (repository / "src" / "app" / "home_assistant_bridge.cpp").read_text(
+        encoding="utf-8"
+    )
+    assert "char value[160]" not in bridge_source
+    assert "char *const value = g_ha_scratch.state_json" in bridge_source
+
+    controller_source = (repository / "src" / "app" / "remote_controller.cpp").read_text(
+        encoding="utf-8"
+    )
+    local_actions = controller_source.split("void RemoteController::handle_local_action", 1)[1].split(
+        "bool RemoteController::configure_active_slot", 1
+    )[0]
+    for action in (
+        "PowerToggle", "TempUp", "TempDown", "ModeNext", "FanNext",
+        "SwingVNext", "SwingHNext", "TurboToggle", "QuietToggle",
+        "EconoToggle", "LightToggle", "FilterToggle", "CleanToggle",
+        "BeepToggle", "IFeelToggle",
+    ):
+        assert f"LocalUiAction::{action}" in local_actions
+    assert "ir_.apply_state_json" not in local_actions
+    assert local_actions.count("apply_local_ac_command(command, notice)") == 7
+
+    select_slot = controller_source.split("void RemoteController::select_profile_slot", 1)[1].split(
+        "void RemoteController::start_learning_on_slot", 1
+    )[0]
+    assert "ha_slot_state_dirty_ = true" in select_slot
+    assert "ha_generic_state_dirty_ = true" in select_slot
+
     print(
-        "HA discovery verified: dynamic device/button names, stale entity removal, "
-        "dashboard references and retry passed"
+        "HA realtime sync verified: sliced Discovery, delta slot/device state, all AC controls, "
+        "single IR send, dynamic entities and retry passed"
     )
     return 0
 

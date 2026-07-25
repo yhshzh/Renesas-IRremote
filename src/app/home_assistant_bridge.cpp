@@ -28,6 +28,9 @@ const uint32_t kAcStateSettleDelayMs = 500U;
 const uint8_t kAcStateTopicCount = 22U;
 const uint8_t kSlotStateFixedTopicCount = 3U;
 const uint16_t kGenericStateFixedTopicCount = 6U;
+const uint8_t kSlotStateTopicCount = kSlotStateFixedTopicCount + APP_PROFILE_SLOT_COUNT;
+const uint16_t kGenericStateTopicCount = kGenericStateFixedTopicCount +
+                                         (APP_GENERIC_IR_COMMAND_COUNT * 3U);
 const uint8_t kGenericDiscoveryTopicCount = APP_GENERIC_IR_COMMAND_COUNT * 2U;
 const uint8_t kPublishLaneCount = 4U;
 
@@ -57,6 +60,10 @@ struct HomeAssistantScratch
 HomeAssistantScratch g_ha_scratch;
 bool g_track_publish_result = false;
 bool g_publish_result = true;
+bool g_static_discovery_scan = false;
+uint16_t g_static_discovery_target = 0U;
+uint16_t g_static_discovery_visit = 0U;
+bool g_static_discovery_target_seen = false;
 
 const char *on_off(bool value)
 {
@@ -170,6 +177,16 @@ const char *ac_swingh_mode(const char *value)
 
 bool publish_string(EspAtTransport &transport, const char *topic, const char *payload, bool retain)
 {
+    if (g_static_discovery_scan)
+    {
+        const uint16_t visit = g_static_discovery_visit++;
+        if (visit != g_static_discovery_target)
+        {
+            return true;
+        }
+        g_static_discovery_target_seen = true;
+    }
+
     const bool published = transport.mqtt_publish(topic, (NULL == payload) ? "" : payload, retain);
     if (g_track_publish_result && !published)
     {
@@ -181,20 +198,6 @@ bool publish_string(EspAtTransport &transport, const char *topic, const char *pa
 bool publish_bool_state(EspAtTransport &transport, const char *topic, bool value)
 {
     return publish_string(transport, topic, on_off(value), true);
-}
-
-bool generic_discovery_matches(const GenericIrDeviceStatus &left,
-                               const GenericIrDeviceStatus &right)
-{
-    for (uint8_t i = 0U; i < APP_GENERIC_IR_COMMAND_COUNT; i++)
-    {
-        if ((left.command_valid[i] != right.command_valid[i]) ||
-            (0 != strcmp(left.command_names[i], right.command_names[i])))
-        {
-            return false;
-        }
-    }
-    return true;
 }
 
 void make_device_json(char *out, size_t out_size)
@@ -484,26 +487,33 @@ HomeAssistantBridge::HomeAssistantBridge() :
     ac_command_count_(0U),
     ac_command_success_count_(0U),
     ac_command_error_count_(0U),
+    pending_discovery_index_(0U),
     pending_ac_status_(),
     pending_ac_state_json_(),
     pending_wifi_ip_(),
     pending_mqtt_connected_(false),
     pending_ac_state_due_ms_(0U),
     pending_ac_state_index_(0U),
+    pending_ac_state_dirty_(),
     pending_ac_state_(false),
+    ac_state_initialized_(false),
     pending_slot_active_(0U),
     pending_slot_count_(0U),
     pending_slot_learning_(false),
     pending_slot_valid_(),
     pending_slot_protocols_(),
     pending_slot_state_index_(0U),
+    pending_slot_state_dirty_(),
     pending_slot_state_(false),
+    slot_state_initialized_(false),
     pending_generic_status_(),
-    discovered_generic_status_(),
     pending_generic_state_index_(0U),
+    pending_generic_state_dirty_(),
     pending_generic_discovery_index_(0U),
+    pending_generic_discovery_dirty_(),
     pending_generic_state_(false),
     pending_generic_discovery_(false),
+    generic_state_initialized_(false),
     generic_discovery_initialized_(false),
     next_publish_lane_(0U)
 {
@@ -539,6 +549,19 @@ void HomeAssistantBridge::poll(EspAtTransport &transport, AirconIrService &ir)
             discovery_published_ = false;
             subscriptions_ready_ = false;
             profile_restored_ = false;
+            pending_discovery_index_ = 0U;
+            pending_ac_state_ = false;
+            pending_slot_state_ = false;
+            pending_generic_state_ = false;
+            pending_generic_discovery_ = false;
+            ac_state_initialized_ = false;
+            slot_state_initialized_ = false;
+            generic_state_initialized_ = false;
+            generic_discovery_initialized_ = false;
+            memset(pending_ac_state_dirty_, 0, sizeof(pending_ac_state_dirty_));
+            memset(pending_slot_state_dirty_, 0, sizeof(pending_slot_state_dirty_));
+            memset(pending_generic_state_dirty_, 0, sizeof(pending_generic_state_dirty_));
+            memset(pending_generic_discovery_dirty_, 0, sizeof(pending_generic_discovery_dirty_));
             next_mqtt_connect_ms_ = millis() + kMqttReconnectDelayMs;
         }
     }
@@ -562,20 +585,22 @@ void HomeAssistantBridge::poll(EspAtTransport &transport, AirconIrService &ir)
         }
     }
 
+    // Incoming MQTT control always wins over retained-state or Discovery work.
+    // This keeps a reconnect or a large generic-device snapshot from delaying
+    // an actual remote-control operation.
+    if (transport.has_pending_packet())
+    {
+        return;
+    }
+
     if (!discovery_published_)
     {
-        publish_availability(transport, true);
         publish_discovery(transport);
         if (!discovery_published_)
         {
             return;
         }
         publish_state(transport, ir);
-    }
-
-    if (transport.has_pending_packet())
-    {
-        return;
     }
 
     for (uint8_t lane_offset = 0U; lane_offset < kPublishLaneCount; lane_offset++)
@@ -631,20 +656,113 @@ void HomeAssistantBridge::publish_state(EspAtTransport &transport, const AirconI
         return;
     }
 
-    ir.state_json(pending_ac_state_json_, sizeof(pending_ac_state_json_), "state");
-    trim_line(pending_ac_state_json_);
-    ir.status(&pending_ac_status_);
+    AirconStatus next_status;
+    ir.status(&next_status);
+    ir.state_json(g_ha_scratch.state_json, sizeof(g_ha_scratch.state_json), "state");
+    trim_line(g_ha_scratch.state_json);
 
     TransportStatus network_status;
     transport.status(&network_status);
-    snprintf(pending_wifi_ip_,
-             sizeof(pending_wifi_ip_),
+    const char *next_wifi_ip = ('\0' == network_status.station_ip[0]) ?
+                               "unknown" : network_status.station_ip;
+
+    if (!ac_state_initialized_)
+    {
+        memset(pending_ac_state_dirty_, 1, sizeof(pending_ac_state_dirty_));
+    }
+    else
+    {
+        if (pending_ac_status_.learning != next_status.learning)
+        {
+            pending_ac_state_dirty_[0U] = true;
+        }
+        if (pending_ac_status_.valid != next_status.valid)
+        {
+            // Validity changes how HA should interpret every control state.
+            for (uint8_t index = 1U; index <= 16U; index++)
+            {
+                pending_ac_state_dirty_[index] = true;
+            }
+        }
+        if ((pending_ac_status_.power != next_status.power) ||
+            (0 != strcmp(pending_ac_status_.mode, next_status.mode)))
+        {
+            pending_ac_state_dirty_[1U] = true;
+        }
+        if (pending_ac_status_.power != next_status.power)
+        {
+            pending_ac_state_dirty_[2U] = true;
+        }
+        const float degrees_delta = pending_ac_status_.degrees - next_status.degrees;
+        if ((degrees_delta > 0.01f) || (degrees_delta < -0.01f))
+        {
+            pending_ac_state_dirty_[3U] = true;
+        }
+        if (0 != strcmp(pending_ac_status_.fanspeed, next_status.fanspeed))
+        {
+            pending_ac_state_dirty_[4U] = true;
+        }
+        if (0 != strcmp(pending_ac_status_.swingv, next_status.swingv))
+        {
+            pending_ac_state_dirty_[5U] = true;
+        }
+        if (0 != strcmp(pending_ac_status_.swingh, next_status.swingh))
+        {
+            pending_ac_state_dirty_[6U] = true;
+        }
+        const bool previous_bools[] = {pending_ac_status_.quiet, pending_ac_status_.turbo,
+                                       pending_ac_status_.econo, pending_ac_status_.light,
+                                       pending_ac_status_.filter, pending_ac_status_.clean,
+                                       pending_ac_status_.beep, pending_ac_status_.ifeel};
+        const bool next_bools[] = {next_status.quiet, next_status.turbo,
+                                   next_status.econo, next_status.light,
+                                   next_status.filter, next_status.clean,
+                                   next_status.beep, next_status.ifeel};
+        for (uint8_t i = 0U; i < 8U; i++)
+        {
+            if (previous_bools[i] != next_bools[i])
+            {
+                pending_ac_state_dirty_[7U + i] = true;
+            }
+        }
+        if (0 != strcmp(pending_ac_status_.protocol, next_status.protocol))
+        {
+            pending_ac_state_dirty_[16U] = true;
+        }
+        if (0 != strcmp(pending_ac_status_.frame_protocol, next_status.frame_protocol))
+        {
+            pending_ac_state_dirty_[17U] = true;
+        }
+        if (0 != strcmp(pending_ac_state_json_, g_ha_scratch.state_json))
+        {
+            pending_ac_state_dirty_[18U] = true;
+            pending_ac_state_dirty_[19U] = true;
+        }
+        if (0 != strcmp(pending_wifi_ip_, next_wifi_ip))
+        {
+            pending_ac_state_dirty_[20U] = true;
+        }
+        if (pending_mqtt_connected_ != network_status.mqtt_connected)
+        {
+            pending_ac_state_dirty_[21U] = true;
+        }
+    }
+
+    pending_ac_status_ = next_status;
+    snprintf(pending_ac_state_json_,
+             sizeof(pending_ac_state_json_),
              "%s",
-             ('\0' == network_status.station_ip[0]) ? "unknown" : network_status.station_ip);
+             g_ha_scratch.state_json);
+    snprintf(pending_wifi_ip_, sizeof(pending_wifi_ip_), "%s", next_wifi_ip);
     pending_mqtt_connected_ = network_status.mqtt_connected;
+    ac_state_initialized_ = true;
     pending_ac_state_due_ms_ = millis();
     pending_ac_state_index_ = 0U;
-    pending_ac_state_ = true;
+    pending_ac_state_ = false;
+    for (uint8_t index = 0U; index < kAcStateTopicCount; index++)
+    {
+        pending_ac_state_ = pending_ac_state_ || pending_ac_state_dirty_[index];
+    }
 }
 
 void HomeAssistantBridge::publish_ac_update(EspAtTransport &transport,
@@ -777,36 +895,91 @@ void HomeAssistantBridge::publish_slot_state(EspAtTransport &transport,
         return;
     }
 
-    pending_slot_count_ = (slot_count <= APP_PROFILE_SLOT_COUNT) ?
-                          slot_count : APP_PROFILE_SLOT_COUNT;
-    pending_slot_active_ = (pending_slot_count_ > 0U && active_slot < pending_slot_count_) ?
-                           active_slot : 0U;
-    pending_slot_learning_ = learning;
+    const uint8_t next_count = (slot_count <= APP_PROFILE_SLOT_COUNT) ?
+                               slot_count : APP_PROFILE_SLOT_COUNT;
+    const uint8_t next_active = (next_count > 0U && active_slot < next_count) ?
+                                active_slot : 0U;
+    if (!slot_state_initialized_)
+    {
+        memset(pending_slot_state_dirty_, 1, sizeof(pending_slot_state_dirty_));
+    }
+    else
+    {
+        if (pending_slot_active_ != next_active)
+        {
+            pending_slot_state_dirty_[0U] = true;
+        }
+        if (pending_slot_learning_ != learning)
+        {
+            pending_slot_state_dirty_[1U] = true;
+        }
+        if (pending_slot_count_ != next_count)
+        {
+            pending_slot_state_dirty_[2U] = true;
+        }
+    }
+
     for (uint8_t slot = 0U; slot < APP_PROFILE_SLOT_COUNT; slot++)
     {
-        pending_slot_valid_[slot] = (slot < pending_slot_count_) &&
-                                    (NULL != slot_valid) && slot_valid[slot];
+        const bool next_valid = (slot < next_count) &&
+                                (NULL != slot_valid) && slot_valid[slot];
+        const char *next_protocol = (slot < next_count && NULL != slot_protocols) ?
+                                    slot_protocols[slot] : "";
+        if (slot_state_initialized_ &&
+            ((pending_slot_valid_[slot] != next_valid) ||
+             (0 != strcmp(pending_slot_protocols_[slot], next_protocol))))
+        {
+            pending_slot_state_dirty_[kSlotStateFixedTopicCount + slot] = true;
+        }
+        pending_slot_valid_[slot] = next_valid;
         snprintf(pending_slot_protocols_[slot],
                  sizeof(pending_slot_protocols_[slot]),
                  "%s",
-                 (slot < pending_slot_count_ && NULL != slot_protocols) ?
-                 slot_protocols[slot] : "");
+                 next_protocol);
     }
+
+    pending_slot_count_ = next_count;
+    pending_slot_active_ = next_active;
+    pending_slot_learning_ = learning;
+    slot_state_initialized_ = true;
     pending_slot_state_index_ = 0U;
-    pending_slot_state_ = true;
+    pending_slot_state_ = false;
+    for (uint8_t index = 0U; index < kSlotStateTopicCount; index++)
+    {
+        pending_slot_state_ = pending_slot_state_ || pending_slot_state_dirty_[index];
+    }
 }
 
 void HomeAssistantBridge::publish_generic_discovery(EspAtTransport &transport,
                                                     const GenericIrDeviceStatus &status)
 {
     (void) transport;
-    const bool desired_changed = !generic_discovery_matches(pending_generic_status_, status);
-    const bool published_changed = !generic_discovery_initialized_ ||
-                                   !generic_discovery_matches(discovered_generic_status_, status);
-    if (published_changed && (!pending_generic_discovery_ || desired_changed))
+    if (!generic_discovery_initialized_)
     {
-        pending_generic_discovery_index_ = 0U;
-        pending_generic_discovery_ = true;
+        memset(pending_generic_discovery_dirty_,
+               1,
+               sizeof(pending_generic_discovery_dirty_));
+        generic_discovery_initialized_ = true;
+    }
+    else
+    {
+        for (uint8_t i = 0U; i < APP_GENERIC_IR_COMMAND_COUNT; i++)
+        {
+            if ((pending_generic_status_.command_valid[i] != status.command_valid[i]) ||
+                (0 != strcmp(pending_generic_status_.command_names[i], status.command_names[i])))
+            {
+                pending_generic_discovery_dirty_[i * 2U] = true;
+                pending_generic_discovery_dirty_[(i * 2U) + 1U] = true;
+            }
+        }
+    }
+
+    pending_generic_discovery_index_ = 0U;
+    pending_generic_discovery_ = false;
+    for (uint8_t index = 0U; index < kGenericDiscoveryTopicCount; index++)
+    {
+        pending_generic_discovery_ = pending_generic_discovery_ ||
+                                     pending_generic_discovery_dirty_[index];
     }
 }
 
@@ -819,9 +992,73 @@ bool HomeAssistantBridge::publish_generic_state(EspAtTransport &transport,
     }
 
     publish_generic_discovery(transport, status);
+    if (!generic_state_initialized_)
+    {
+        memset(pending_generic_state_dirty_, 1, sizeof(pending_generic_state_dirty_));
+    }
+    else
+    {
+        if (0 != strcmp(pending_generic_status_.last_key, status.last_key))
+        {
+            pending_generic_state_dirty_[0U] = true;
+        }
+        if ((pending_generic_status_.learning != status.learning) ||
+            (0 != strcmp(pending_generic_status_.learning_key, status.learning_key)))
+        {
+            pending_generic_state_dirty_[1U] = true;
+        }
+        if (0 != strcmp(pending_generic_status_.type_label, status.type_label))
+        {
+            pending_generic_state_dirty_[2U] = true;
+            pending_generic_state_dirty_[3U] = true;
+        }
+        if (0 != strcmp(pending_generic_status_.device_name, status.device_name))
+        {
+            pending_generic_state_dirty_[3U] = true;
+        }
+        if (pending_generic_status_.learned_count != status.learned_count)
+        {
+            pending_generic_state_dirty_[4U] = true;
+        }
+
+        for (uint8_t i = 0U; i < APP_GENERIC_IR_COMMAND_COUNT; i++)
+        {
+            const uint16_t first_button_topic = static_cast<uint16_t>(
+                kGenericStateFixedTopicCount + (i * 3U));
+            if (pending_generic_status_.command_valid[i] != status.command_valid[i])
+            {
+                pending_generic_state_dirty_[4U] = true;
+                pending_generic_state_dirty_[5U] = true;
+                pending_generic_state_dirty_[first_button_topic] = true;
+                pending_generic_state_dirty_[first_button_topic + 1U] = true;
+                pending_generic_state_dirty_[first_button_topic + 2U] = true;
+            }
+            if (0 != strcmp(pending_generic_status_.command_names[i], status.command_names[i]))
+            {
+                // Button names are also used to render the learned list and the
+                // human-readable learning/last-action states.
+                pending_generic_state_dirty_[0U] = true;
+                pending_generic_state_dirty_[1U] = true;
+                pending_generic_state_dirty_[5U] = true;
+                pending_generic_state_dirty_[first_button_topic + 2U] = true;
+            }
+            if (0 != strcmp(pending_generic_status_.command_protocols[i],
+                            status.command_protocols[i]))
+            {
+                pending_generic_state_dirty_[first_button_topic + 1U] = true;
+            }
+        }
+    }
+
     memcpy(&pending_generic_status_, &status, sizeof(pending_generic_status_));
+    generic_state_initialized_ = true;
     pending_generic_state_index_ = 0U;
-    pending_generic_state_ = true;
+    pending_generic_state_ = false;
+    for (uint16_t index = 0U; index < kGenericStateTopicCount; index++)
+    {
+        pending_generic_state_ = pending_generic_state_ ||
+                                 pending_generic_state_dirty_[index];
+    }
     return true;
 }
 
@@ -833,6 +1070,17 @@ bool HomeAssistantBridge::publish_next_ac_state(EspAtTransport &transport)
     }
     if (static_cast<int32_t>(millis() - pending_ac_state_due_ms_) < 0)
     {
+        return false;
+    }
+
+    while ((pending_ac_state_index_ < kAcStateTopicCount) &&
+           !pending_ac_state_dirty_[pending_ac_state_index_])
+    {
+        pending_ac_state_index_++;
+    }
+    if (pending_ac_state_index_ >= kAcStateTopicCount)
+    {
+        pending_ac_state_ = false;
         return false;
     }
 
@@ -952,6 +1200,7 @@ bool HomeAssistantBridge::publish_next_ac_state(EspAtTransport &transport)
 
     if (published)
     {
+        pending_ac_state_dirty_[index] = false;
         pending_ac_state_index_++;
         if (pending_ac_state_index_ >= kAcStateTopicCount)
         {
@@ -965,6 +1214,17 @@ bool HomeAssistantBridge::publish_next_slot_state(EspAtTransport &transport)
 {
     if (!pending_slot_state_ || !transport.mqtt_connected())
     {
+        return false;
+    }
+
+    while ((pending_slot_state_index_ < kSlotStateTopicCount) &&
+           !pending_slot_state_dirty_[pending_slot_state_index_])
+    {
+        pending_slot_state_index_++;
+    }
+    if (pending_slot_state_index_ >= kSlotStateTopicCount)
+    {
+        pending_slot_state_ = false;
         return false;
     }
 
@@ -996,11 +1256,6 @@ bool HomeAssistantBridge::publish_next_slot_state(EspAtTransport &transport)
     else
     {
         const uint8_t slot = static_cast<uint8_t>(index - kSlotStateFixedTopicCount);
-        if (slot >= pending_slot_count_)
-        {
-            pending_slot_state_ = false;
-            return false;
-        }
         snprintf(g_ha_scratch.topic,
                  sizeof(g_ha_scratch.topic),
                  "%s/profile/slot/%u/protocol/state",
@@ -1014,9 +1269,9 @@ bool HomeAssistantBridge::publish_next_slot_state(EspAtTransport &transport)
 
     if (published)
     {
+        pending_slot_state_dirty_[index] = false;
         pending_slot_state_index_++;
-        if (pending_slot_state_index_ >=
-            static_cast<uint8_t>(kSlotStateFixedTopicCount + pending_slot_count_))
+        if (pending_slot_state_index_ >= kSlotStateTopicCount)
         {
             pending_slot_state_ = false;
         }
@@ -1028,6 +1283,17 @@ bool HomeAssistantBridge::publish_next_generic_state(EspAtTransport &transport)
 {
     if (!pending_generic_state_ || !transport.mqtt_connected())
     {
+        return false;
+    }
+
+    while ((pending_generic_state_index_ < kGenericStateTopicCount) &&
+           !pending_generic_state_dirty_[pending_generic_state_index_])
+    {
+        pending_generic_state_index_++;
+    }
+    if (pending_generic_state_index_ >= kGenericStateTopicCount)
+    {
+        pending_generic_state_ = false;
         return false;
     }
 
@@ -1184,10 +1450,9 @@ bool HomeAssistantBridge::publish_next_generic_state(EspAtTransport &transport)
 
     if (published)
     {
+        pending_generic_state_dirty_[index] = false;
         pending_generic_state_index_++;
-        const uint16_t topic_count = static_cast<uint16_t>(kGenericStateFixedTopicCount +
-                                                           (APP_GENERIC_IR_COMMAND_COUNT * 3U));
-        if (pending_generic_state_index_ >= topic_count)
+        if (pending_generic_state_index_ >= kGenericStateTopicCount)
         {
             pending_generic_state_ = false;
         }
@@ -1202,12 +1467,13 @@ bool HomeAssistantBridge::publish_next_generic_discovery(EspAtTransport &transpo
         return false;
     }
 
+    while ((pending_generic_discovery_index_ < kGenericDiscoveryTopicCount) &&
+           !pending_generic_discovery_dirty_[pending_generic_discovery_index_])
+    {
+        pending_generic_discovery_index_++;
+    }
     if (pending_generic_discovery_index_ >= kGenericDiscoveryTopicCount)
     {
-        memcpy(&discovered_generic_status_,
-               &pending_generic_status_,
-               sizeof(discovered_generic_status_));
-        generic_discovery_initialized_ = true;
         pending_generic_discovery_ = false;
         return false;
     }
@@ -1289,13 +1555,10 @@ bool HomeAssistantBridge::publish_next_generic_discovery(EspAtTransport &transpo
 
     if (g_publish_result)
     {
+        pending_generic_discovery_dirty_[pending_generic_discovery_index_] = false;
         pending_generic_discovery_index_++;
         if (pending_generic_discovery_index_ >= kGenericDiscoveryTopicCount)
         {
-            memcpy(&discovered_generic_status_,
-                   &pending_generic_status_,
-                   sizeof(discovered_generic_status_));
-            generic_discovery_initialized_ = true;
             pending_generic_discovery_ = false;
         }
     }
@@ -1376,8 +1639,17 @@ void HomeAssistantBridge::ensure_mqtt(EspAtTransport &transport)
 
 void HomeAssistantBridge::publish_discovery(EspAtTransport &transport)
 {
+    // Discovery contains more than one hundred retained MQTT writes.  Walk the
+    // existing declaration once per poll but allow only the requested entry to
+    // reach the transport, so UI and control packets get a scheduling point
+    // between every publish without duplicating the configuration definitions.
+    g_static_discovery_scan = true;
+    g_static_discovery_target = pending_discovery_index_;
+    g_static_discovery_visit = 0U;
+    g_static_discovery_target_seen = false;
     g_publish_result = true;
     g_track_publish_result = true;
+    publish_availability(transport, true);
     make_device_json(g_ha_scratch.device_json, sizeof(g_ha_scratch.device_json));
     make_topic(g_ha_scratch.availability_topic, sizeof(g_ha_scratch.availability_topic), "status");
     app_json_escape(g_ha_scratch.availability_topic,
@@ -1852,7 +2124,16 @@ void HomeAssistantBridge::publish_discovery(EspAtTransport &transport)
                              g_ha_scratch.device_json);
 
     g_track_publish_result = false;
-    discovery_published_ = g_publish_result;
+    g_static_discovery_scan = false;
+    if (!g_static_discovery_target_seen)
+    {
+        pending_discovery_index_ = 0U;
+        discovery_published_ = true;
+    }
+    else if (g_publish_result)
+    {
+        pending_discovery_index_++;
+    }
 }
 
 void HomeAssistantBridge::publish_availability(EspAtTransport &transport, bool online)
@@ -1928,8 +2209,16 @@ bool HomeAssistantBridge::apply_command(const char *topic,
                                         AirconIrService &ir,
                                         bool *profile_changed)
 {
-    char value[160];
-    snprintf(value, sizeof(value), "%s", (NULL == payload) ? "" : payload);
+    // TransportPacket accepts a 768-byte MQTT payload.  A complete ac/1/json/set
+    // command can easily exceed the old 160-byte local copy when all options
+    // are changed together, which silently truncated the tail and transmitted
+    // only a partial state.  Reuse the bridge's single-threaded 900-byte scratch
+    // buffer so parsing and the one IR send always see the complete command.
+    char *const value = g_ha_scratch.state_json;
+    snprintf(value,
+             sizeof(g_ha_scratch.state_json),
+             "%s",
+             (NULL == payload) ? "" : payload);
     trim_line(value);
 
     if (matches_topic(topic, "learn/set"))
