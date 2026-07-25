@@ -112,9 +112,9 @@ ra4m2_ir/<short_id>/status = online/offline
   设备名称、`新增按键`、最多 30 个动态发送按钮及对应的按键名称输入框，
   以及已学习按键、学习状态和最后操作传感器
 - 槽位实体：`当前槽位` 下拉选择、`学习槽位1` 到 `学习槽位20` 按钮、
-  `槽位1协议` 到 `槽位20协议`、`槽位数量` 和 `槽位学习中` 诊断状态。每个
-  槽位协议传感器对空调显示协议名，对通用设备显示设备名称；未配置时显示
-  `未学习`
+  `当前槽位类型`、`槽位1协议` 到 `槽位20协议`、`槽位数量` 和 `槽位学习中`
+  诊断状态。每个槽位协议传感器对空调显示协议名，对通用设备显示设备名称；
+  未配置时显示 `未学习`
 - 诊断实体：`已学习遥控器`、`红外协议`、`最后红外帧`、`WiFi 地址`、
   `MQTT 已连接`
 
@@ -135,7 +135,7 @@ HA 命令 topic：
 <base>/action/ble_reset/set   PRESS
 <base>/profile/active_slot/set      槽位1..槽位20
 <base>/profile/slot/<n>/learn/set   PRESS，其中 n=1..20，仅用于空调槽位
-<base>/device/type/set              电视|机顶盒|音响|风扇|其他
+<base>/device/type/set              空调|电视|机顶盒|音响|风扇|其他
 <base>/device/command/<key>/send    PRESS
 <base>/device/command/<key>/learn   PRESS
 ```
@@ -168,6 +168,7 @@ HA 命令 topic：
 <base>/network/wifi_ip/state
 <base>/network/mqtt/state
 <base>/profile/active_slot/state
+<base>/profile/active_type/state
 <base>/profile/slot_count/state
 <base>/profile/slot_learning/state
 <base>/profile/slot/<n>/protocol/state
@@ -184,9 +185,9 @@ HA 命令 topic：
 <base>/error
 ```
 
-命令执行和红外发射优先完成；与本次操作直接相关的状态会立即回写，其余最新
-快照由主循环逐条发布。每轮最多发布一个后台 topic，有新 MQTT 控制包时暂停
-后台发布，新操作会覆盖尚未发完的旧快照，避免状态积压阻塞 OLED 和红外接收。
+命令执行和红外发射优先完成；最新状态快照由主循环逐条发布。每轮最多发布一个
+后台 topic，有新 MQTT 控制包时暂停后台发布，新操作会覆盖尚未发完的旧快照，
+避免状态积压阻塞 OLED、红外接收或下一条红外发送。
 
 `<base>/ac/1/profile` 是固件发布的 retained profile，内容是扁平的
 `ac_profile` JSON。学习成功、HA 控制成功、BLE/TCP 控制成功后都会更新它，

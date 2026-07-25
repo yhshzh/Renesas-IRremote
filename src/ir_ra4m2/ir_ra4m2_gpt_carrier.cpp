@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-#include "Arduino.h"
+#include <Arduino.h>
 
 #if IRREMOTE_RA4M2_USE_GPT_SEND
 #include "r_gpt.h"
@@ -26,6 +26,9 @@ bool g_ready = false;
 uint16_t g_pin = 0U;
 uint8_t g_output_on = HIGH;
 uint32_t g_frequency_hz = 0U;
+bool g_send_active = false;
+bool g_send_failed = false;
+uint32_t g_send_mark_count = 0U;
 
 const timer_instance_t *carrier_timer(void)
 {
@@ -35,6 +38,14 @@ const timer_instance_t *carrier_timer(void)
 bool fsp_ok(fsp_err_t err)
 {
     return (FSP_SUCCESS == err) || (FSP_ERR_ALREADY_OPEN == err);
+}
+
+void record_send_failure(void)
+{
+    if (g_send_active)
+    {
+        g_send_failed = true;
+    }
 }
 #endif
 }
@@ -48,6 +59,7 @@ bool irremote_ra4m2_gpt_carrier_begin(uint16_t pin, uint8_t output_on)
 
     if (HIGH != g_output_on)
     {
+        record_send_failure();
         return false;
     }
 
@@ -56,6 +68,7 @@ bool irremote_ra4m2_gpt_carrier_begin(uint16_t pin, uint8_t output_on)
     {
         if (!fsp_ok(timer->p_api->open(timer->p_ctrl, timer->p_cfg)))
         {
+            record_send_failure();
             return false;
         }
 
@@ -92,6 +105,7 @@ bool irremote_ra4m2_gpt_carrier_configure(uint16_t pin,
     const timer_instance_t *timer = carrier_timer();
     if (FSP_SUCCESS != timer->p_api->infoGet(timer->p_ctrl, &info))
     {
+        record_send_failure();
         return false;
     }
 
@@ -111,20 +125,24 @@ bool irremote_ra4m2_gpt_carrier_configure(uint16_t pin,
 
     if (FSP_SUCCESS != timer->p_api->stop(timer->p_ctrl))
     {
+        record_send_failure();
         return false;
     }
     if (FSP_SUCCESS != timer->p_api->periodSet(timer->p_ctrl, period_counts))
     {
+        record_send_failure();
         return false;
     }
     if (FSP_SUCCESS != timer->p_api->dutyCycleSet(timer->p_ctrl,
                                                   duty_counts,
                                                   IRREMOTE_RA4M2_GPT_SEND_IO_PIN))
     {
+        record_send_failure();
         return false;
     }
     if (FSP_SUCCESS != timer->p_api->reset(timer->p_ctrl))
     {
+        record_send_failure();
         return false;
     }
 
@@ -164,16 +182,37 @@ bool irremote_ra4m2_gpt_carrier_mark_start(void)
 #if IRREMOTE_RA4M2_USE_GPT_SEND
     if (!g_ready)
     {
+        record_send_failure();
         return false;
     }
 
     const timer_instance_t *timer = carrier_timer();
-    if (FSP_SUCCESS != timer->p_api->reset(timer->p_ctrl))
+    if ((FSP_SUCCESS == timer->p_api->reset(timer->p_ctrl)) &&
+        (FSP_SUCCESS == timer->p_api->start(timer->p_ctrl)))
     {
-        return false;
+        if (g_send_active)
+        {
+            g_send_mark_count++;
+        }
+        return true;
     }
 
-    return FSP_SUCCESS == timer->p_api->start(timer->p_ctrl);
+    // Recover from a stale/busy GPT state and retry the mark once.  A failed
+    // mark is remembered for the complete IR frame so the caller can resend
+    // the frame rather than treating a partial waveform as success.
+    (void) timer->p_api->stop(timer->p_ctrl);
+    if ((FSP_SUCCESS == timer->p_api->reset(timer->p_ctrl)) &&
+        (FSP_SUCCESS == timer->p_api->start(timer->p_ctrl)))
+    {
+        if (g_send_active)
+        {
+            g_send_mark_count++;
+        }
+        return true;
+    }
+
+    record_send_failure();
+    return false;
 #else
     return false;
 #endif
@@ -203,5 +242,26 @@ uint16_t irremote_ra4m2_gpt_carrier_estimate_pulses(uint16_t usec)
 #else
     (void) usec;
     return 0U;
+#endif
+}
+
+void irremote_ra4m2_gpt_carrier_send_begin(void)
+{
+#if IRREMOTE_RA4M2_USE_GPT_SEND
+    g_send_active = true;
+    g_send_failed = false;
+    g_send_mark_count = 0U;
+#endif
+}
+
+bool irremote_ra4m2_gpt_carrier_send_end(void)
+{
+#if IRREMOTE_RA4M2_USE_GPT_SEND
+    const bool success = g_send_active && !g_send_failed &&
+                         g_ready && (g_send_mark_count > 0U);
+    g_send_active = false;
+    return success;
+#else
+    return true;
 #endif
 }

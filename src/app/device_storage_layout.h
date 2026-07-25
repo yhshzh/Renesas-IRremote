@@ -16,6 +16,12 @@ static_assert(APP_STORAGE_LAYOUT_SLOT_A >= APP_LEGACY_PROFILE_STORAGE_SLOT_COUNT
               "storage marker overlaps legacy data");
 static_assert(APP_WIFI_CONFIG_SLOT_B < APP_DEVICE_STORAGE_SLOT_BASE,
               "WiFi storage overlaps device blocks");
+static_assert(APP_CONTROLLER_STATE_SLOT_A > APP_WIFI_CONFIG_SLOT_B,
+              "controller state overlaps WiFi storage");
+static_assert(APP_CONTROLLER_STATE_SLOT_A < APP_CONTROLLER_STATE_SLOT_B,
+              "controller state backup slot order is invalid");
+static_assert(APP_CONTROLLER_STATE_SLOT_B < APP_DEVICE_STORAGE_SLOT_BASE,
+              "controller state overlaps device blocks");
 static_assert(APP_PROFILE_STORAGE_SLOT_COUNT <=
               (8UL * 1024UL * 1024UL / APP_PROFILE_FLASH_SECTOR_SIZE),
               "profile storage layout exceeds W25Q64 capacity");

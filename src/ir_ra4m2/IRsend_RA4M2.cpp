@@ -194,8 +194,7 @@ uint16_t IRsend::mark(uint16_t usec) {
 #else  // SWIGLIB
 #if !defined(UNIT_TEST) && IRREMOTE_RA4M2_USE_GPT_SEND
   if (modulation && (_dutycycle < kDutyMax)) {
-    if (irremote_ra4m2_gpt_carrier_ready() &&
-        irremote_ra4m2_gpt_carrier_mark_start()) {
+    if (irremote_ra4m2_gpt_carrier_mark_start()) {
       _delayMicroseconds(usec);
       irremote_ra4m2_gpt_carrier_mark_stop();
       return irremote_ra4m2_gpt_carrier_estimate_pulses(usec);

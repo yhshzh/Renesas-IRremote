@@ -183,6 +183,11 @@ details.
 
 A Chinese Home Assistant dashboard template is available at
 `home_assistant/ra4m2_ir_living_room_dashboard_zh.yaml`.
+Its generic-device view uses `custom:universal-remote-card`: tap a learned key
+to send it and hold a key to start learning it. In the slot grid, a tap switches
+the active slot and a hold starts A/C learning for that slot. Device type is
+selected in the slot section; the generic-device view only displays the active
+type.
 
 ## Local OLED UI
 

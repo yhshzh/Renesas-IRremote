@@ -137,9 +137,6 @@ void run_ac_case(HomeAssistantBridge &bridge,
     const bool handled = bridge.handle_packet(packet, transport, ir, &profile_changed);
     const int command_send_delta = ir.ir_send_count - send_before;
     const size_t immediate_count = transport.messages.size();
-    const bool immediate_found = has_message(transport,
-                                             expected_state_suffix,
-                                             expected_state_payload);
     AirconStatus status;
     ir.status(&status);
     const bool board_state_matches = state_matches(status, field, expected_state_value);
@@ -147,16 +144,20 @@ void run_ac_case(HomeAssistantBridge &bridge,
     // The deferred complete snapshot is MQTT-only.  Draining it must never
     // cause a second IR transmission for the same state command.
     poll_bridge(bridge, transport, ir, 650U);
+    const bool feedback_found = has_message(transport,
+                                            expected_state_suffix,
+                                            expected_state_payload);
     const bool send_stable = (ir.ir_send_count == (send_before + 1));
+    (void) expected_immediate_count;
     printf("AC_CASE\t%s\t%d\t%d\t%d\t%d\t%u\t%u\t%d\t%d\t%d\t%u\n",
            name,
            handled ? 1 : 0,
            profile_changed ? 1 : 0,
            ir.apply_count - apply_before,
            command_send_delta,
-           static_cast<unsigned int>(expected_immediate_count),
+           0U,
            static_cast<unsigned int>(immediate_count),
-           immediate_found ? 1 : 0,
+           feedback_found ? 1 : 0,
            board_state_matches ? 1 : 0,
            send_stable ? 1 : 0,
            static_cast<unsigned int>(transport.messages.size()));
@@ -220,6 +221,16 @@ int main()
         printf("SUB\t%s\n", subscription.c_str());
     }
     print_discovery(transport);
+
+    transport.messages.clear();
+    bridge.publish_profile(transport, ir);
+    bridge.publish_ack(transport, "queued_event");
+    const bool meta_deferred = transport.messages.empty();
+    poll_bridge(bridge, transport, ir, 20U);
+    printf("META_DEFERRED\t%d\t%d\t%d\n",
+           meta_deferred ? 1 : 0,
+           has_message(transport, "event", "queued_event") ? 1 : 0,
+           has_message(transport, "ac/1/profile", NULL) ? 1 : 0);
 
     struct TextCase
     {
@@ -361,16 +372,15 @@ int main()
                              multi_status.econo && !multi_status.light &&
                              multi_status.filter && !multi_status.clean &&
                              multi_status.beep && !multi_status.ifeel;
-    const bool multi_feedback = (14U == transport.messages.size()) &&
-                                has_message(transport, "ac/1/mode/state", "cool") &&
-                                has_message(transport, "ac/1/power/state", "ON") &&
+    const bool multi_immediate_empty = transport.messages.empty();
+    poll_bridge(bridge, transport, ir, 650U);
+    const bool multi_feedback = has_message(transport, "ac/1/mode/state", "cool") &&
                                 has_message(transport, "ac/1/temperature/state", "27") &&
                                 has_message(transport, "ac/1/fan/state", "高") &&
-                                has_message(transport, "ac/1/swingv/state", "最低") &&
-                                has_message(transport, "ac/1/swingh/state", "广角") &&
                                 has_message(transport, "ac/1/quiet/state", "ON") &&
-                                has_message(transport, "ac/1/ifeel/state", "OFF");
-    poll_bridge(bridge, transport, ir, 650U);
+                                has_message(transport, "ac/1/econo/state", "ON") &&
+                                has_message(transport, "ac/1/filter/state", "ON") &&
+                                has_message(transport, "ac/1/beep/state", "ON");
     printf("AC_MULTI\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
            multi_handled ? 1 : 0,
            multi_changed ? 1 : 0,
@@ -378,7 +388,57 @@ int main()
            ir.ir_send_count - multi_send_before,
            multi_state ? 1 : 0,
            multi_feedback ? 1 : 0,
-           (ir.ir_send_count == (multi_send_before + 1)) ? 1 : 0);
+           (multi_immediate_empty && (ir.ir_send_count == (multi_send_before + 1))) ? 1 : 0);
+
+    transport.messages.clear();
+    const char *const burst_suffixes[] = {
+        "ac/1/temperature/set",
+        "ac/1/fan/set",
+        "ac/1/swingv/set",
+        "ac/1/quiet/set",
+        "ac/1/mode/set",
+        "ac/1/power/set",
+    };
+    const char *const burst_payloads[] = {"25", "最大", "最低", "OFF", "heat", "ON"};
+    const int burst_send_before = ir.ir_send_count;
+    bool burst_handled = true;
+    for (size_t i = 0U; i < (sizeof(burst_suffixes) / sizeof(burst_suffixes[0])); i++)
+    {
+        TransportPacket burst_packet = {{TransportKind::Mqtt, 0}, {}, {}};
+        snprintf(burst_packet.topic,
+                 sizeof(burst_packet.topic),
+                 "%s/%s",
+                 kBaseTopic,
+                 burst_suffixes[i]);
+        snprintf(burst_packet.payload,
+                 sizeof(burst_packet.payload),
+                 "%s",
+                 burst_payloads[i]);
+        bool changed = false;
+        burst_handled = bridge.handle_packet(burst_packet, transport, ir, &changed) &&
+                        changed && burst_handled;
+    }
+    const bool burst_mqtt_deferred = transport.messages.empty();
+    const int burst_send_delta = ir.ir_send_count - burst_send_before;
+    poll_bridge(bridge, transport, ir, 650U);
+    AirconStatus burst_status;
+    ir.status(&burst_status);
+    const bool burst_final_state = burst_status.power &&
+                                   (0 == strcmp(burst_status.mode, "heat")) &&
+                                   (fabsf(burst_status.degrees - 25.0f) < 0.01f) &&
+                                   (0 == strcmp(burst_status.fanspeed, "max")) &&
+                                   (0 == strcmp(burst_status.swingv, "lowest")) &&
+                                   !burst_status.quiet;
+    const bool burst_feedback = has_message(transport, "ac/1/mode/state", "heat") &&
+                                has_message(transport, "ac/1/temperature/state", "25") &&
+                                has_message(transport, "ac/1/fan/state", "最大") &&
+                                has_message(transport, "ac/1/quiet/state", "OFF");
+    printf("AC_BURST\t%d\t%d\t%d\t%d\t%d\n",
+           burst_handled ? 1 : 0,
+           burst_mqtt_deferred ? 1 : 0,
+           burst_send_delta,
+           burst_final_state ? 1 : 0,
+           burst_feedback ? 1 : 0);
 
     transport.messages.clear();
     ir.start_learning();
@@ -444,8 +504,10 @@ int main()
            has_message(transport, "device/button/1/protocol", "NEC") ? 1 : 0);
 
     bool slot_valid[APP_PROFILE_SLOT_COUNT] = {};
+    bool slot_generic[APP_PROFILE_SLOT_COUNT] = {};
     char slot_protocols[APP_PROFILE_SLOT_COUNT][24] = {};
     slot_valid[9] = true;
+    slot_generic[9] = true;
     snprintf(slot_protocols[9], sizeof(slot_protocols[9]), "%s", "客厅电视");
     transport.messages.clear();
     bridge.publish_slot_state(transport,
@@ -453,14 +515,18 @@ int main()
                               APP_PROFILE_SLOT_COUNT,
                               false,
                               slot_valid,
+                              slot_generic,
                               slot_protocols);
     poll_bridge(bridge, transport, ir, 80U);
+    printf("SLOT_TYPE_GENERIC\t%d\n",
+           has_message(transport, "profile/active_type/state", "普通遥控器") ? 1 : 0);
     transport.messages.clear();
     bridge.publish_slot_state(transport,
                               8U,
                               APP_PROFILE_SLOT_COUNT,
                               false,
                               slot_valid,
+                              slot_generic,
                               slot_protocols);
     poll_bridge(bridge, transport, ir, 10U);
     printf("SLOT_DELTA\t%u\t%s\t%s\n",
@@ -475,6 +541,7 @@ int main()
                               APP_PROFILE_SLOT_COUNT,
                               false,
                               slot_valid,
+                              slot_generic,
                               slot_protocols);
     poll_bridge(bridge, transport, ir, 10U);
     printf("SLOT_PROTOCOL_DELTA\t%u\t%s\t%s\n",
@@ -493,16 +560,18 @@ int main()
                               APP_PROFILE_SLOT_COUNT,
                               false,
                               slot_valid,
+                              slot_generic,
                               slot_protocols);
     bridge.publish_generic_state(transport, generic);
     poll_bridge(bridge, transport, ir, 700U);
     bridge.status(&status);
-    printf("RECONNECT_FULL\t%d\t%u\t%u\t%u\t%d\t%d\t%d\n",
+    printf("RECONNECT_FULL\t%d\t%u\t%u\t%u\t%d\t%d\t%d\t%d\n",
            status.discovery_published ? 1 : 0,
            static_cast<unsigned int>(transport.messages.size()),
            static_cast<unsigned int>(discovery_count(transport)),
            static_cast<unsigned int>(configured_discovery_count(transport)),
            has_message(transport, "profile/active_slot/state", "槽位9") ? 1 : 0,
+           has_message(transport, "profile/active_type/state", "未设置") ? 1 : 0,
            has_message(transport, "device/type/state", "电视") ? 1 : 0,
            has_message(transport, "device/button/1/protocol", "NEC") ? 1 : 0);
 

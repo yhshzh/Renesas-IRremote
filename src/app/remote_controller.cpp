@@ -136,6 +136,7 @@ RemoteController::RemoteController() :
     profile_store_(),
     ui_(),
     active_slot_(0U),
+    persisted_active_slot_(0xFFU),
     slot_valid_(),
     slot_generic_(),
     slot_protocols_(),
@@ -145,6 +146,8 @@ RemoteController::RemoteController() :
     last_mqtt_status_version_(0U),
     profile_save_pending_(false),
     profile_save_due_ms_(0U),
+    controller_state_save_pending_(false),
+    controller_state_save_due_ms_(0U),
     last_ha_learning_(false),
     ha_slot_state_dirty_(true),
     ha_generic_state_dirty_(true),
@@ -244,7 +247,16 @@ void RemoteController::begin()
     (void) ensure_storage_layout();
     generic_.begin();
     refresh_profile_slot_summaries();
-    active_slot_ = 0U;
+    uint8_t restored_slot = 0U;
+    if (load_controller_state(&restored_slot))
+    {
+        active_slot_ = restored_slot;
+        persisted_active_slot_ = restored_slot;
+    }
+    else
+    {
+        active_slot_ = 0U;
+    }
     (void) load_profile_from_slot(active_slot_, false);
 
     update_local_ui_context();
@@ -418,6 +430,12 @@ void RemoteController::poll()
         (static_cast<int32_t>(millis() - profile_save_due_ms_) >= 0))
     {
         flush_profile_save();
+    }
+    else if (controller_state_save_pending_ && !transport_.has_pending_packet() &&
+             !ir_.is_learning() &&
+             (static_cast<int32_t>(millis() - controller_state_save_due_ms_) >= 0))
+    {
+        flush_controller_state_save();
     }
 
     const uint32_t wifi_status_version = transport_.wifi_status_version();
@@ -788,6 +806,7 @@ bool RemoteController::handle_ha_slot_packet(const TransportPacket &packet)
                                APP_PROFILE_SLOT_COUNT,
                                ir_.is_learning(),
                                slot_valid_,
+                               slot_generic_,
                                slot_protocols_);
         return true;
     }
@@ -1531,6 +1550,7 @@ void RemoteController::select_profile_slot(uint8_t slot)
         ir_.stop_learning();
     }
     active_slot_ = slot;
+    schedule_controller_state_save();
     update_local_ui_context();
     (void) load_profile_from_slot(active_slot_, true);
     update_local_ui_context();
@@ -1578,6 +1598,7 @@ void RemoteController::start_learning_on_slot(uint8_t slot)
                            APP_PROFILE_SLOT_COUNT,
                            ir_.is_learning(),
                            slot_valid_,
+                           slot_generic_,
                            slot_protocols_);
     ha_slot_state_dirty_ = true;
 }
@@ -1768,6 +1789,7 @@ void RemoteController::publish_ha_slot_state_if_needed(bool force)
                                APP_PROFILE_SLOT_COUNT,
                                learning,
                                slot_valid_,
+                               slot_generic_,
                                slot_protocols_);
         last_ha_active_slot_ = active_slot_;
         last_ha_learning_ = learning;
@@ -1902,6 +1924,80 @@ void RemoteController::save_wifi_config_from_transport()
     if (transport_.wifi_credentials(ssid, sizeof(ssid), password, sizeof(password)))
     {
         save_wifi_config(ssid, password);
+    }
+}
+
+bool RemoteController::load_controller_state(uint8_t *active_slot)
+{
+    if (NULL == active_slot)
+    {
+        return false;
+    }
+
+    if (!profile_store_.load_slot_pair(APP_CONTROLLER_STATE_SLOT_A,
+                                       APP_CONTROLLER_STATE_SLOT_B,
+                                       g_profile_buffer,
+                                       sizeof(g_profile_buffer)))
+    {
+        return false;
+    }
+
+    char kind[24] = {};
+    int32_t stored_slot = -1;
+    int32_t version = 0;
+    if (!app_json_get_string(g_profile_buffer, "kind", kind, sizeof(kind)) ||
+        (0 != strcmp(kind, "controller_state")) ||
+        !app_json_get_int(g_profile_buffer, "version", &version) ||
+        (1 != version) ||
+        !app_json_get_int(g_profile_buffer, "active_slot", &stored_slot) ||
+        (stored_slot < 0) ||
+        (stored_slot >= static_cast<int32_t>(APP_PROFILE_SLOT_COUNT)))
+    {
+        return false;
+    }
+
+    *active_slot = static_cast<uint8_t>(stored_slot);
+    return true;
+}
+
+void RemoteController::schedule_controller_state_save()
+{
+    if (persisted_active_slot_ == active_slot_)
+    {
+        controller_state_save_pending_ = false;
+        return;
+    }
+
+    controller_state_save_pending_ = true;
+    controller_state_save_due_ms_ = millis() + kControllerStateSaveDelayMs;
+}
+
+void RemoteController::flush_controller_state_save()
+{
+    if (!controller_state_save_pending_)
+    {
+        return;
+    }
+    if (persisted_active_slot_ == active_slot_)
+    {
+        controller_state_save_pending_ = false;
+        return;
+    }
+
+    snprintf(g_profile_buffer,
+             sizeof(g_profile_buffer),
+             "{\"kind\":\"controller_state\",\"version\":1,\"active_slot\":%u}",
+             static_cast<unsigned int>(active_slot_));
+    if (profile_store_.save_slot_pair(APP_CONTROLLER_STATE_SLOT_A,
+                                      APP_CONTROLLER_STATE_SLOT_B,
+                                      g_profile_buffer))
+    {
+        persisted_active_slot_ = active_slot_;
+        controller_state_save_pending_ = false;
+    }
+    else
+    {
+        controller_state_save_due_ms_ = millis() + kControllerStateSaveRetryMs;
     }
 }
 

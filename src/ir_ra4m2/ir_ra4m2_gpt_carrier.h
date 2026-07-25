@@ -17,5 +17,7 @@ bool irremote_ra4m2_gpt_carrier_ready(void);
 bool irremote_ra4m2_gpt_carrier_mark_start(void);
 void irremote_ra4m2_gpt_carrier_mark_stop(void);
 uint16_t irremote_ra4m2_gpt_carrier_estimate_pulses(uint16_t usec);
+void irremote_ra4m2_gpt_carrier_send_begin(void);
+bool irremote_ra4m2_gpt_carrier_send_end(void);
 
 #endif

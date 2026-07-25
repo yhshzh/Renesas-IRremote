@@ -3,7 +3,7 @@
 # 2. 如果这块板已经用旧 discovery 注册过中文拼音实体 ID，先在 HA 中删除旧
 #    MQTT 设备/实体，或手动把实体 ID 改回 ra4m2_ir_84ffc3c2_ac1_* 规则。
 
-title: RA4M2 红外空调
+title: RA4M2 红外遥控
 views:
   - title: 空调遥控
     path: ra4m2-ir-84ffc3c2
@@ -16,78 +16,86 @@ views:
       - entity: sensor.ra4m2_ir_84ffc3c2_ac1_wifi_ip
         name: WiFi 地址
     cards:
-      - type: thermostat
-        entity: climate.ra4m2_ir_84ffc3c2_ac1
-        name: 空调
-        features:
-          - type: climate-hvac-modes
-          - type: climate-fan-modes
-            style: dropdown
-          - type: climate-swing-modes
-            style: dropdown
+      - type: conditional
+        conditions:
+          - condition: state
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_active_slot_type
+            state: 空调
+        card:
+          type: vertical-stack
+          cards:
+            - type: thermostat
+              entity: climate.ra4m2_ir_84ffc3c2_ac1
+              name: 空调
+              features:
+                - type: climate-hvac-modes
+                - type: climate-fan-modes
+                  style: dropdown
+                - type: climate-swing-modes
+                  style: dropdown
 
-      - type: entities
-        title: 常用控制
-        show_header_toggle: false
-        entities:
-          - entity: climate.ra4m2_ir_84ffc3c2_ac1
-            name: 空调主体
-            icon: mdi:air-conditioner
-          - entity: select.ra4m2_ir_84ffc3c2_ac1_swingh
-            name: 左右扫风
-            icon: mdi:arrow-left-right
-          - entity: switch.ra4m2_ir_84ffc3c2_ac1_turbo
-            name: 强劲模式
-            icon: mdi:fan-speed-3
-          - entity: switch.ra4m2_ir_84ffc3c2_ac1_quiet
-            name: 静音模式
-            icon: mdi:volume-off
-          - entity: switch.ra4m2_ir_84ffc3c2_ac1_econo
-            name: 节能模式
-            icon: mdi:leaf
+            - type: entities
+              title: 常用控制
+              show_header_toggle: false
+              entities:
+                - entity: climate.ra4m2_ir_84ffc3c2_ac1
+                  name: 空调主体
+                  icon: mdi:air-conditioner
+                - entity: select.ra4m2_ir_84ffc3c2_ac1_swingh
+                  name: 左右扫风
+                  icon: mdi:arrow-left-right
+                - entity: switch.ra4m2_ir_84ffc3c2_ac1_turbo
+                  name: 强劲模式
+                  icon: mdi:fan-speed-3
+                - entity: switch.ra4m2_ir_84ffc3c2_ac1_quiet
+                  name: 静音模式
+                  icon: mdi:volume-off
+                - entity: switch.ra4m2_ir_84ffc3c2_ac1_econo
+                  name: 节能模式
+                  icon: mdi:leaf
 
-      - type: grid
-        title: 高级模式
-        columns: 2
-        square: false
-        cards:
-          - type: tile
-            entity: switch.ra4m2_ir_84ffc3c2_ac1_light
-            name: 显示灯光
-            icon: mdi:lightbulb
-          - type: tile
-            entity: switch.ra4m2_ir_84ffc3c2_ac1_filter
-            name: 滤网
-            icon: mdi:air-filter
-          - type: tile
-            entity: switch.ra4m2_ir_84ffc3c2_ac1_clean
-            name: 自清洁
-            icon: mdi:spray-bottle
-          - type: tile
-            entity: switch.ra4m2_ir_84ffc3c2_ac1_beep
-            name: 蜂鸣提示
-            icon: mdi:volume-high
-          - type: tile
-            entity: switch.ra4m2_ir_84ffc3c2_ac1_ifeel
-            name: 体感模式
-            icon: mdi:account-heart
+            - type: grid
+              title: 高级模式
+              columns: 2
+              square: false
+              cards:
+                - type: tile
+                  entity: switch.ra4m2_ir_84ffc3c2_ac1_light
+                  name: 显示灯光
+                  icon: mdi:lightbulb
+                - type: tile
+                  entity: switch.ra4m2_ir_84ffc3c2_ac1_filter
+                  name: 滤网
+                  icon: mdi:air-filter
+                - type: tile
+                  entity: switch.ra4m2_ir_84ffc3c2_ac1_clean
+                  name: 自清洁
+                  icon: mdi:spray-bottle
+                - type: tile
+                  entity: switch.ra4m2_ir_84ffc3c2_ac1_beep
+                  name: 蜂鸣提示
+                  icon: mdi:volume-high
+                - type: tile
+                  entity: switch.ra4m2_ir_84ffc3c2_ac1_ifeel
+                  name: 体感模式
+                  icon: mdi:account-heart
 
-      - type: entities
-        title: 学习与同步
-        show_header_toggle: false
-        entities:
-          - entity: switch.ra4m2_ir_84ffc3c2_ac1_learn
-            name: 学习红外
-            icon: mdi:remote
-          - entity: binary_sensor.ra4m2_ir_84ffc3c2_ac1_profile_valid
-            name: 已学习遥控器
-            icon: mdi:database-check
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_protocol
-            name: 当前协议
-            icon: mdi:remote
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_last_frame
-            name: 最后红外帧
-            icon: mdi:remote-tv
+            - type: entities
+              title: 学习与同步
+              show_header_toggle: false
+              entities:
+                - entity: switch.ra4m2_ir_84ffc3c2_ac1_learn
+                  name: 学习红外
+                  icon: mdi:remote
+                - entity: binary_sensor.ra4m2_ir_84ffc3c2_ac1_profile_valid
+                  name: 已学习遥控器
+                  icon: mdi:database-check
+                - entity: sensor.ra4m2_ir_84ffc3c2_ac1_protocol
+                  name: 当前协议
+                  icon: mdi:remote
+                - entity: sensor.ra4m2_ir_84ffc3c2_ac1_last_frame
+                  name: 最后红外帧
+                  icon: mdi:remote-tv
 
       - type: entities
         title: 槽位总览
@@ -96,6 +104,14 @@ views:
           - entity: select.ra4m2_ir_84ffc3c2_ac1_active_slot
             name: 当前槽位
             icon: mdi:database-marker
+            tap_action:
+              action: none
+          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_active_slot_type
+            name: 当前槽位类型
+            icon: mdi:remote
+          - entity: select.ra4m2_ir_84ffc3c2_ac1_device_type
+            name: 设置槽位类型
+            icon: mdi:remote-cog
           - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_count
             name: 槽位数量
             icon: mdi:counter
@@ -103,116 +119,351 @@ views:
             name: 槽位学习中
             icon: mdi:database-clock
 
-      - type: entities
-        title: 20 个设备槽位
-        show_header_toggle: false
-        entities:
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_1_protocol
-            name: 槽位1
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_2_protocol
-            name: 槽位2
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_3_protocol
-            name: 槽位3
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_4_protocol
-            name: 槽位4
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_5_protocol
-            name: 槽位5
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_6_protocol
-            name: 槽位6
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_7_protocol
-            name: 槽位7
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_8_protocol
-            name: 槽位8
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_9_protocol
-            name: 槽位9
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_10_protocol
-            name: 槽位10
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_11_protocol
-            name: 槽位11
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_12_protocol
-            name: 槽位12
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_13_protocol
-            name: 槽位13
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_14_protocol
-            name: 槽位14
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_15_protocol
-            name: 槽位15
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_16_protocol
-            name: 槽位16
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_17_protocol
-            name: 槽位17
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_18_protocol
-            name: 槽位18
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_19_protocol
-            name: 槽位19
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_20_protocol
-            name: 槽位20
-
       - type: grid
-        title: 空调槽位学习
+        title: 设备槽位
         columns: 4
         square: false
         cards:
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_1
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_1_protocol
             name: 槽位1
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位1
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_1
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_2
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_2_protocol
             name: 槽位2
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位2
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_2
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_3
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_3_protocol
             name: 槽位3
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位3
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_3
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_4
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_4_protocol
             name: 槽位4
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位4
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_4
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_5
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_5_protocol
             name: 槽位5
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位5
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_5
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_6
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_6_protocol
             name: 槽位6
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位6
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_6
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_7
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_7_protocol
             name: 槽位7
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位7
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_7
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_8
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_8_protocol
             name: 槽位8
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位8
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_8
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_9
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_9_protocol
             name: 槽位9
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位9
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_9
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_10
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_10_protocol
             name: 槽位10
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位10
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_10
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_11
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_11_protocol
             name: 槽位11
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位11
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_11
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_12
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_12_protocol
             name: 槽位12
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位12
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_12
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_13
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_13_protocol
             name: 槽位13
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位13
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_13
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_14
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_14_protocol
             name: 槽位14
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位14
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_14
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_15
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_15_protocol
             name: 槽位15
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位15
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_15
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_16
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_16_protocol
             name: 槽位16
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位16
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_16
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_17
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_17_protocol
             name: 槽位17
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位17
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_17
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_18
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_18_protocol
             name: 槽位18
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位18
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_18
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_19
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_19_protocol
             name: 槽位19
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位19
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_19
           - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_20
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_slot_20_protocol
             name: 槽位20
+            icon: mdi:database-outline
+            show_state: true
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target:
+                entity_id: select.ra4m2_ir_84ffc3c2_ac1_active_slot
+              data:
+                option: 槽位20
+            hold_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.ra4m2_ir_84ffc3c2_ac1_learn_slot_20
 
       - type: horizontal-stack
         cards:
@@ -259,115 +510,660 @@ views:
     path: ra4m2-device-84ffc3c2
     icon: mdi:remote-tv
     cards:
-      - type: entities
-        title: 通用设备
-        show_header_toggle: false
-        entities:
-          - entity: select.ra4m2_ir_84ffc3c2_ac1_device_type
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_name
-          - entity: button.ra4m2_ir_84ffc3c2_ac1_device_learn_new
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_device_learned
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_device_learning
-          - entity: sensor.ra4m2_ir_84ffc3c2_ac1_device_last_action
-            name: 最后操作
+      - type: button
+        entity: select.ra4m2_ir_84ffc3c2_ac1_device_type
+        name: 当前设备类型
+        icon: mdi:remote
+        show_state: true
+        tap_action:
+          action: none
+        hold_action:
+          action: none
 
-      - type: grid
-        title: 遥控按键
-        columns: 3
-        square: false
-        cards:
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_1
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_2
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_3
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_4
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_5
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_6
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_7
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_8
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_9
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_10
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_11
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_12
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_13
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_14
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_15
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_16
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_17
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_18
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_19
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_20
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_21
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_22
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_23
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_24
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_25
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_26
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_27
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_28
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_29
-          - type: button
-            entity: button.ra4m2_ir_84ffc3c2_ac1_device_button_30
+      - type: conditional
+        conditions:
+          - condition: state
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_active_slot_type
+            state: 普通遥控器
+        card:
+          type: entities
+          title: 设备状态
+          show_header_toggle: false
+          entities:
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_name
+            - entity: button.ra4m2_ir_84ffc3c2_ac1_device_learn_new
+            - entity: sensor.ra4m2_ir_84ffc3c2_ac1_device_learned
+            - entity: sensor.ra4m2_ir_84ffc3c2_ac1_device_learning
+            - entity: sensor.ra4m2_ir_84ffc3c2_ac1_device_last_action
+              name: 最后操作
 
-      - type: entities
-        title: 按键命名
-        show_header_toggle: false
-        entities:
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_1_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_2_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_3_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_4_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_5_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_6_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_7_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_8_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_9_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_10_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_11_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_12_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_13_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_14_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_15_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_16_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_17_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_18_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_19_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_20_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_21_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_22_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_23_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_24_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_25_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_26_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_27_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_28_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_29_name
-          - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_30_name
+      - type: conditional
+        conditions:
+          - condition: state
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_active_slot_type
+            state: 普通遥控器
+        card:
+          type: custom:universal-remote-card
+          autofill_entity_id: false
+          title: >-
+            {% set device_name = states('text.ra4m2_ir_84ffc3c2_ac1_device_name') %}
+            {{ '通用遥控器' if device_name in ['', 'unknown', 'unavailable'] else device_name }}
+          rows:
+            - - power
+              - mute
+            - - volume_up
+              - circlepad
+              - channel_up
+            - - volume_down
+              - back
+              - channel_down
+            - - button_13
+              - button_14
+              - button_15
+            - - button_16
+              - button_17
+              - button_18
+            - - button_19
+              - button_20
+              - button_21
+            - - button_22
+              - button_23
+              - button_24
+            - - button_25
+              - button_26
+              - button_27
+            - - button_28
+              - button_29
+              - button_30
+          custom_actions:
+            - type: button
+              name: power
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_1_name
+              icon: mdi:power
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '开关' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/power/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/power/learn
+                  payload: PRESS
+            - type: button
+              name: mute
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_2_name
+              icon: mdi:volume-mute
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '静音' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/mute/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/mute/learn
+                  payload: PRESS
+            - type: button
+              name: volume_up
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_3_name
+              icon: mdi:volume-plus
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '音量+' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/volume_up/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/volume_up/learn
+                  payload: PRESS
+            - type: button
+              name: volume_down
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_4_name
+              icon: mdi:volume-minus
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '音量-' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/volume_down/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/volume_down/learn
+                  payload: PRESS
+            - type: button
+              name: channel_up
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_5_name
+              icon: mdi:chevron-up-box
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '频道+' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/channel_up/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/channel_up/learn
+                  payload: PRESS
+            - type: button
+              name: channel_down
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_6_name
+              icon: mdi:chevron-down-box
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '频道-' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/channel_down/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/channel_down/learn
+                  payload: PRESS
+            - type: circlepad
+              name: circlepad
+              icon: mdi:circle-small
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/ok/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/ok/learn
+                  payload: PRESS
+              up:
+                icon: mdi:chevron-up
+                tap_action:
+                  action: perform-action
+                  perform_action: mqtt.publish
+                  data:
+                    topic: ra4m2_ir/84ffc3c2/device/command/up/send
+                    payload: PRESS
+                hold_action:
+                  action: perform-action
+                  perform_action: mqtt.publish
+                  data:
+                    topic: ra4m2_ir/84ffc3c2/device/command/up/learn
+                    payload: PRESS
+              down:
+                icon: mdi:chevron-down
+                tap_action:
+                  action: perform-action
+                  perform_action: mqtt.publish
+                  data:
+                    topic: ra4m2_ir/84ffc3c2/device/command/down/send
+                    payload: PRESS
+                hold_action:
+                  action: perform-action
+                  perform_action: mqtt.publish
+                  data:
+                    topic: ra4m2_ir/84ffc3c2/device/command/down/learn
+                    payload: PRESS
+              left:
+                icon: mdi:chevron-left
+                tap_action:
+                  action: perform-action
+                  perform_action: mqtt.publish
+                  data:
+                    topic: ra4m2_ir/84ffc3c2/device/command/button_11/send
+                    payload: PRESS
+                hold_action:
+                  action: perform-action
+                  perform_action: mqtt.publish
+                  data:
+                    topic: ra4m2_ir/84ffc3c2/device/command/button_11/learn
+                    payload: PRESS
+              right:
+                icon: mdi:chevron-right
+                tap_action:
+                  action: perform-action
+                  perform_action: mqtt.publish
+                  data:
+                    topic: ra4m2_ir/84ffc3c2/device/command/button_12/send
+                    payload: PRESS
+                hold_action:
+                  action: perform-action
+                  perform_action: mqtt.publish
+                  data:
+                    topic: ra4m2_ir/84ffc3c2/device/command/button_12/learn
+                    payload: PRESS
+              styles: |-
+                :host {
+                  width: 176px;
+                }
+            - type: button
+              name: back
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_10_name
+              icon: mdi:arrow-u-left-top
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '返回' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/back/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/back/learn
+                  payload: PRESS
+            - type: button
+              name: button_13
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_13_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键13' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_13/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_13/learn
+                  payload: PRESS
+            - type: button
+              name: button_14
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_14_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键14' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_14/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_14/learn
+                  payload: PRESS
+            - type: button
+              name: button_15
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_15_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键15' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_15/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_15/learn
+                  payload: PRESS
+            - type: button
+              name: button_16
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_16_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键16' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_16/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_16/learn
+                  payload: PRESS
+            - type: button
+              name: button_17
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_17_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键17' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_17/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_17/learn
+                  payload: PRESS
+            - type: button
+              name: button_18
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_18_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键18' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_18/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_18/learn
+                  payload: PRESS
+            - type: button
+              name: button_19
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_19_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键19' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_19/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_19/learn
+                  payload: PRESS
+            - type: button
+              name: button_20
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_20_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键20' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_20/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_20/learn
+                  payload: PRESS
+            - type: button
+              name: button_21
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_21_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键21' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_21/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_21/learn
+                  payload: PRESS
+            - type: button
+              name: button_22
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_22_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键22' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_22/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_22/learn
+                  payload: PRESS
+            - type: button
+              name: button_23
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_23_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键23' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_23/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_23/learn
+                  payload: PRESS
+            - type: button
+              name: button_24
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_24_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键24' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_24/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_24/learn
+                  payload: PRESS
+            - type: button
+              name: button_25
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_25_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键25' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_25/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_25/learn
+                  payload: PRESS
+            - type: button
+              name: button_26
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_26_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键26' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_26/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_26/learn
+                  payload: PRESS
+            - type: button
+              name: button_27
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_27_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键27' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_27/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_27/learn
+                  payload: PRESS
+            - type: button
+              name: button_28
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_28_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键28' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_28/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_28/learn
+                  payload: PRESS
+            - type: button
+              name: button_29
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_29_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键29' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_29/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_29/learn
+                  payload: PRESS
+            - type: button
+              name: button_30
+              entity_id: text.ra4m2_ir_84ffc3c2_ac1_device_button_30_name
+              icon: mdi:remote
+              label: >-
+                {% set button_name = states(config.entity) %}
+                {{ '按键30' if button_name in ['', 'unknown', 'unavailable'] else button_name }}
+              tap_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_30/send
+                  payload: PRESS
+              hold_action:
+                action: perform-action
+                perform_action: mqtt.publish
+                data:
+                  topic: ra4m2_ir/84ffc3c2/device/command/button_30/learn
+                  payload: PRESS
+
+      - type: conditional
+        conditions:
+          - condition: state
+            entity: sensor.ra4m2_ir_84ffc3c2_ac1_active_slot_type
+            state: 普通遥控器
+        card:
+          type: entities
+          title: 按键命名
+          show_header_toggle: false
+          entities:
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_1_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_2_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_3_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_4_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_5_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_6_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_7_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_8_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_9_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_10_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_11_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_12_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_13_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_14_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_15_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_16_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_17_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_18_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_19_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_20_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_21_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_22_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_23_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_24_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_25_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_26_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_27_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_28_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_29_name
+            - entity: text.ra4m2_ir_84ffc3c2_ac1_device_button_30_name

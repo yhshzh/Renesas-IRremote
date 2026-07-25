@@ -22,6 +22,8 @@ public:
 private:
     static constexpr uint8_t kDeferredUiActionCapacity = 16U;
     static constexpr uint32_t kProfileSaveDelayMs = 500U;
+    static constexpr uint32_t kControllerStateSaveDelayMs = 500U;
+    static constexpr uint32_t kControllerStateSaveRetryMs = 5000U;
 
     static void transport_idle_callback(void *context);
 
@@ -60,6 +62,9 @@ private:
     bool load_wifi_config(char *ssid, size_t ssid_size, char *password, size_t password_size);
     void save_wifi_config(const char *ssid, const char *password);
     void save_wifi_config_from_transport();
+    bool load_controller_state(uint8_t *active_slot);
+    void schedule_controller_state_save();
+    void flush_controller_state_save();
     void schedule_profile_save();
     void flush_profile_save();
     void save_profile_to_flash();
@@ -76,6 +81,7 @@ private:
     ProfileStore profile_store_;
     LocalUi ui_;
     uint8_t active_slot_;
+    uint8_t persisted_active_slot_;
     bool slot_valid_[APP_PROFILE_SLOT_COUNT];
     bool slot_generic_[APP_PROFILE_SLOT_COUNT];
     char slot_protocols_[APP_PROFILE_SLOT_COUNT][24];
@@ -85,6 +91,8 @@ private:
     uint32_t last_mqtt_status_version_;
     bool profile_save_pending_;
     uint32_t profile_save_due_ms_;
+    bool controller_state_save_pending_;
+    uint32_t controller_state_save_due_ms_;
     bool last_ha_learning_;
     bool ha_slot_state_dirty_;
     bool ha_generic_state_dirty_;

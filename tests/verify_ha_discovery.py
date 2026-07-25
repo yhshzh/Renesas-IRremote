@@ -22,7 +22,7 @@ def main() -> int:
     assert 1 <= int(sliced[2]) < 200, sliced
     assert sliced[3] == "1", sliced
     success = next(line for line in lines if line.startswith("SUCCESS\t")).split("\t")
-    assert success[1:] == ["1", "1", "1", "188", "72", "9"], success
+    assert success[1:] == ["1", "1", "1", "189", "73", "9"], success
     assert "RETRY_FIRST\t0" in lines
     assert "RETRY_SECOND\t1" in lines
     assert "PREEMPT\t0\t1\tra4m2_ir/84ffc3c2/learn/state" in lines
@@ -30,27 +30,33 @@ def main() -> int:
     assert "GENERIC_RENAME\t6\t2" in lines
     assert "GENERIC_TO_AIRCON\t4\t1\t1\t1\t1\t1\t1" in lines
     assert "AIRCON_TO_GENERIC\t4\t1\t1\t1\t1\t1" in lines
-    assert "SLOT_DELTA\t1\tra4m2_ir/84ffc3c2/profile/active_slot/state\t槽位9" in lines
+    assert "SLOT_TYPE_GENERIC\t1" in lines
+    assert "SLOT_DELTA\t2\tra4m2_ir/84ffc3c2/profile/active_slot/state\t槽位9" in lines
     assert (
         "SLOT_PROTOCOL_DELTA\t1\t"
         "ra4m2_ir/84ffc3c2/profile/slot/10/protocol/state\t电视-已学习"
     ) in lines
-    assert "RECONNECT_FULL\t1\t330\t188\t72\t1\t1\t1" in lines
+    assert "RECONNECT_FULL\t1\t333\t189\t73\t1\t1\t1\t1" in lines
     assert "GENERIC_RETRY_FIRST\t0" in lines
     assert "GENERIC_RETRY_SECOND\t1\tra4m2_ir/84ffc3c2/device/last_action/state" in lines
+    assert "META_DEFERRED\t1\t1\t1" in lines
 
     ac_cases = [line.split("\t") for line in lines if line.startswith("AC_CASE\t")]
     assert len(ac_cases) == 49, len(ac_cases)
     assert len({case[1] for case in ac_cases}) == len(ac_cases)
     for case in ac_cases:
         assert case[2:6] == ["1", "1", "1", "1"], case
-        assert case[6] == case[7], case
-        assert case[8:11] == ["1", "1", "1"], case
-        assert int(case[11]) <= 6, case
-    repeated_temperature = next(case for case in ac_cases if case[1] == "temperature_repeat")
-    assert repeated_temperature[11] == "1", repeated_temperature
+        assert case[6:8] == ["0", "0"], case
+        assert case[9:11] == ["1", "1"], case
+        assert int(case[11]) <= 4, case
+        if case[1] in {"temperature_repeat", "fan_auto"}:
+            assert case[8] == "0" and case[11] == "0", case
+        else:
+            assert case[8] == "1" and int(case[11]) > 0, case
     ac_multi = next(line for line in lines if line.startswith("AC_MULTI\t")).split("\t")
     assert ac_multi[1:] == ["1", "1", "1", "1", "1", "1", "1"], ac_multi
+    ac_burst = next(line for line in lines if line.startswith("AC_BURST\t")).split("\t")
+    assert ac_burst[1:] == ["1", "1", "6", "1", "1"], ac_burst
 
     records = []
     removed_topics = set()
@@ -64,9 +70,9 @@ def main() -> int:
         _, topic, payload = line.split("\t", 2)
         records.append((topic, json.loads(payload)))
 
-    assert len(records) == 72
+    assert len(records) == 73
     topics = {topic for topic, _ in records}
-    assert len(topics) == 72
+    assert len(topics) == 73
 
     commands = [
         "power",
@@ -128,6 +134,8 @@ def main() -> int:
     records_by_topic = dict(records)
     active_slot_topic = f"homeassistant/select/{object_prefix}_active_slot/config"
     assert records_by_topic[active_slot_topic]["options"] == [f"槽位{index}" for index in range(1, 21)]
+    active_slot_type_topic = f"homeassistant/sensor/{object_prefix}_active_slot_type/config"
+    assert records_by_topic[active_slot_type_topic]["state_topic"] == f"{base_topic}/profile/active_type/state"
     device_type_topic = f"homeassistant/select/{object_prefix}_device_type/config"
     assert records_by_topic[device_type_topic]["options"] == ["空调", "电视", "机顶盒", "音响", "风扇", "其他"]
     device_name = records_by_topic[device_name_topic]
@@ -162,11 +170,38 @@ def main() -> int:
     assert f"text.{object_prefix}_device_name" in dashboard
     assert f"button.{object_prefix}_device_learn_new" in dashboard
     assert f"sensor.{object_prefix}_device_last_action" in dashboard
+    assert "type: custom:universal-remote-card" in dashboard
+    assert "autofill_entity_id: false" in dashboard
+    assert f"entity: select.{object_prefix}_device_type" in dashboard
+    assert f"entity: sensor.{object_prefix}_active_slot_type" in dashboard
+    generic_view = dashboard.index("  - title: 通用设备")
+    device_type_selector = f"entity: select.{object_prefix}_device_type"
+    assert dashboard.count(device_type_selector) == 2
+    assert dashboard.index(device_type_selector) < generic_view
+    readonly_type_pos = dashboard.index(device_type_selector, generic_view)
+    readonly_type_card = dashboard[readonly_type_pos:readonly_type_pos + 300]
+    assert "show_state: true" in readonly_type_card
+    assert readonly_type_card.count("action: none") == 2
+    active_slot_row = f"entity: select.{object_prefix}_active_slot\n"
+    assert dashboard.count(active_slot_row) == 1
+    active_slot_row_pos = dashboard.index(active_slot_row)
+    assert "tap_action:\n              action: none" in dashboard[
+        active_slot_row_pos:active_slot_row_pos + 240
+    ]
+    assert dashboard.count("state: 空调") == 1
+    assert dashboard.count("state: 普通遥控器") == 3
+    assert "action: repeat" not in dashboard
+    assert "double_tap_action:" not in dashboard
+    assert dashboard.count("perform_action: select.select_option") == 20
+    assert dashboard.count("show_state: true") == 21
     for index in range(1, 21):
         assert f"sensor.{object_prefix}_slot_{index}_protocol" in dashboard
         assert f"button.{object_prefix}_learn_slot_{index}" in dashboard
+        assert f"option: 槽位{index}" in dashboard
+    for command in commands:
+        assert f"{base_topic}/device/command/{command}/send" in dashboard
+        assert f"{base_topic}/device/command/{command}/learn" in dashboard
     for index in range(1, 31):
-        assert f"button.{object_prefix}_device_button_{index}" in dashboard
         assert f"text.{object_prefix}_device_button_{index}_name" in dashboard
 
     aircon_source = (repository / "src" / "app" / "aircon_ir_service.cpp").read_text(
@@ -184,6 +219,16 @@ def main() -> int:
     )
     assert "char value[160]" not in bridge_source
     assert "char *const value = g_ha_scratch.state_json" in bridge_source
+    ac_update_body = bridge_source.split("void HomeAssistantBridge::publish_ac_update", 1)[1].split(
+        "void HomeAssistantBridge::publish_profile", 1
+    )[0]
+    assert "publish_state(transport, ir)" in ac_update_body
+    assert "publish_string(" not in ac_update_body
+    profile_body = bridge_source.split("void HomeAssistantBridge::publish_profile", 1)[1].split(
+        "void HomeAssistantBridge::publish_slot_state", 1
+    )[0]
+    assert "pending_profile_publish_ = true" in profile_body
+    assert "publish_string(" not in profile_body
 
     controller_source = (repository / "src" / "app" / "remote_controller.cpp").read_text(
         encoding="utf-8"
@@ -204,8 +249,34 @@ def main() -> int:
     select_slot = controller_source.split("void RemoteController::select_profile_slot", 1)[1].split(
         "void RemoteController::start_learning_on_slot", 1
     )[0]
+    controller_begin = controller_source.split("void RemoteController::begin()", 1)[1].split(
+        "bool RemoteController::ensure_storage_layout", 1
+    )[0]
+    assert controller_begin.index("load_controller_state(&restored_slot)") < controller_begin.index(
+        "active_slot_ = restored_slot"
+    )
+    assert controller_begin.index("active_slot_ = restored_slot") < controller_begin.index(
+        "load_profile_from_slot(active_slot_, false)"
+    )
+    assert "persisted_active_slot_ = restored_slot" in controller_begin
+    assert "schedule_controller_state_save();" in select_slot
+    assert select_slot.index("schedule_controller_state_save();") < select_slot.index(
+        "load_profile_from_slot(active_slot_, true)"
+    )
     assert "ha_slot_state_dirty_ = true" in select_slot
     assert "ha_generic_state_dirty_ = true" in select_slot
+
+    controller_state = controller_source.split("bool RemoteController::load_controller_state", 1)[1]
+    assert '"controller_state"' in controller_state
+    assert "APP_CONTROLLER_STATE_SLOT_A" in controller_state
+    assert "APP_CONTROLLER_STATE_SLOT_B" in controller_state
+
+    send_current = aircon_source.split("bool AirconIrService::send_current_state", 1)[1].split(
+        "void AirconIrService::set_error", 1
+    )[0]
+    assert "attempt < 2U" in send_current
+    assert "irremote_ra4m2_gpt_carrier_send_begin()" in send_current
+    assert "irremote_ra4m2_gpt_carrier_send_end()" in send_current
 
     print(
         "HA realtime sync verified: sliced Discovery, delta slot/device state, all AC controls, "

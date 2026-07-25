@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <strings.h>
 
 inline uint32_t millis(void)
 {
@@ -12,7 +13,7 @@ inline uint32_t millis(void)
 
 inline int irremote_ra_strcasecmp(const char *left, const char *right)
 {
-    return _stricmp((NULL == left) ? "" : left, (NULL == right) ? "" : right);
+    return strcasecmp((NULL == left) ? "" : left, (NULL == right) ? "" : right);
 }
 
 #endif

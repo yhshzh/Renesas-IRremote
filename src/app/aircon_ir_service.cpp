@@ -5,6 +5,7 @@
 
 #include "IRutils.h"
 #include "app/app_json.h"
+#include "ir_ra4m2/ir_ra4m2_gpt_carrier.h"
 #include "ir_Coolix.h"
 
 namespace
@@ -480,17 +481,36 @@ bool AirconIrService::send_command_json(const char *json, char *error, size_t er
     (void) app_json_get_int(json, "hz", &hz);
 
     bool sent = false;
+    bool protocol_supported = false;
     uint64_t value = 0ULL;
     if (has_protocol && has_value && (bits > 0) && (bits <= 64) && parse_u64_hex(value_text, &value))
     {
         const decode_type_t protocol = strToDecodeType(protocol_text);
         if (UNKNOWN != protocol)
         {
-            sent = generic_sender_.send(protocol, value, static_cast<uint16_t>(bits), 0U);
+            for (uint8_t attempt = 0U; attempt < 2U; attempt++)
+            {
+                irremote_ra4m2_gpt_carrier_send_begin();
+                const bool accepted = generic_sender_.send(protocol,
+                                                           value,
+                                                           static_cast<uint16_t>(bits),
+                                                           0U);
+                const bool waveform_ok = irremote_ra4m2_gpt_carrier_send_end();
+                if (!accepted)
+                {
+                    break;
+                }
+                protocol_supported = true;
+                if (waveform_ok)
+                {
+                    sent = true;
+                    break;
+                }
+            }
         }
     }
 
-    if (!sent)
+    if (!sent && !protocol_supported)
     {
         g_command_raw_hex[0] = '\0';
         if (!app_json_get_string(json, "raw", g_command_raw_hex, sizeof(g_command_raw_hex)))
@@ -530,8 +550,16 @@ bool AirconIrService::send_command_json(const char *json, char *error, size_t er
         }
 
         const uint16_t carrier = static_cast<uint16_t>((hz > 0) && (hz <= 65000) ? hz : APP_GENERIC_IR_CARRIER_HZ);
-        generic_sender_.sendRaw(command_raw_, static_cast<uint16_t>(raw_length), carrier);
-        sent = true;
+        for (uint8_t attempt = 0U; attempt < 2U; attempt++)
+        {
+            irremote_ra4m2_gpt_carrier_send_begin();
+            generic_sender_.sendRaw(command_raw_, static_cast<uint16_t>(raw_length), carrier);
+            if (irremote_ra4m2_gpt_carrier_send_end())
+            {
+                sent = true;
+                break;
+            }
+        }
     }
 
     set_error(error, error_size, sent ? "" : "send_failed");
@@ -794,7 +822,24 @@ bool AirconIrService::decode_ac_state(const decode_results &results, stdAc::stat
 bool AirconIrService::send_current_state(char *error, size_t error_size)
 {
     const stdAc::state_t *previous = previous_state_valid_ ? &previous_state_ : NULL;
-    if (!ac_sender_.sendAc(current_state_, previous))
+    bool accepted = false;
+    bool sent = false;
+    for (uint8_t attempt = 0U; attempt < 2U; attempt++)
+    {
+        irremote_ra4m2_gpt_carrier_send_begin();
+        accepted = ac_sender_.sendAc(current_state_, previous);
+        const bool waveform_ok = irremote_ra4m2_gpt_carrier_send_end();
+        if (!accepted)
+        {
+            break;
+        }
+        if (waveform_ok)
+        {
+            sent = true;
+            break;
+        }
+    }
+    if (!accepted || !sent)
     {
         set_error(error, error_size, "send_failed");
         return false;

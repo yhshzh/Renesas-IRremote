@@ -42,6 +42,7 @@ public:
                             uint8_t slot_count,
                             bool learning,
                             const bool *slot_valid,
+                            const bool *slot_generic,
                             const char slot_protocols[][24]);
     bool publish_generic_state(EspAtTransport &transport, const GenericIrDeviceStatus &status);
     void publish_ack(EspAtTransport &transport, const char *kind);
@@ -58,6 +59,7 @@ private:
     bool publish_next_ac_state(EspAtTransport &transport);
     bool publish_next_slot_state(EspAtTransport &transport);
     bool publish_next_generic_state(EspAtTransport &transport);
+    bool publish_next_meta(EspAtTransport &transport);
     bool publish_next_generic_discovery(EspAtTransport &transport);
     void publish_error(EspAtTransport &transport, const char *code);
     bool apply_command(const char *topic,
@@ -99,10 +101,11 @@ private:
     uint8_t pending_slot_active_;
     uint8_t pending_slot_count_;
     bool pending_slot_learning_;
+    uint8_t pending_slot_kind_;
     bool pending_slot_valid_[APP_PROFILE_SLOT_COUNT];
     char pending_slot_protocols_[APP_PROFILE_SLOT_COUNT][24];
     uint8_t pending_slot_state_index_;
-    bool pending_slot_state_dirty_[3U + APP_PROFILE_SLOT_COUNT];
+    bool pending_slot_state_dirty_[4U + APP_PROFILE_SLOT_COUNT];
     bool pending_slot_state_;
     bool slot_state_initialized_;
     GenericIrDeviceStatus pending_generic_status_;
@@ -114,6 +117,12 @@ private:
     bool pending_generic_discovery_;
     bool generic_state_initialized_;
     bool generic_discovery_initialized_;
+    char pending_profile_[760];
+    char pending_event_[48];
+    char pending_error_[48];
+    bool pending_profile_publish_;
+    bool pending_event_publish_;
+    bool pending_error_publish_;
     uint8_t next_publish_lane_;
 };
 
