@@ -3,6 +3,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+import yaml
+
 
 def main() -> int:
     if len(sys.argv) != 2:
@@ -166,6 +168,80 @@ def main() -> int:
     dashboard = (repository / "home_assistant" / "ra4m2_ir_living_room_dashboard_zh.yaml").read_text(
         encoding="utf-8"
     )
+    dashboard_data = yaml.safe_load(dashboard)
+    assert len(dashboard_data["views"]) == 1
+    assert dashboard_data["views"][0]["title"] == "红外遥控"
+    remote_cards = [
+        card["card"]
+        for card in dashboard_data["views"][0]["cards"]
+        if card.get("card", {}).get("type") == "custom:universal-remote-card"
+    ]
+    assert len(remote_cards) == 1
+    remote_card = remote_cards[0]
+    assert "title" not in remote_card
+    assert remote_card["platform"] == "Generic Remote"
+    remote_styles = remote_card["styles"]
+    assert "justify-content: center;" in remote_styles
+    assert "flex: 0 0 52px;" in remote_styles
+    assert "min-width: 52px;" in remote_styles
+    assert "max-width: 52px;" in remote_styles
+
+    def row_action_names(value):
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, list):
+            return [name for item in value for name in row_action_names(item)]
+        return []
+
+    row_actions = row_action_names(remote_card["rows"])
+    custom_action_names = [action["name"] for action in remote_card["custom_actions"]]
+    assert all((row == ["circlepad"]) or (len(row) == 3) for row in remote_card["rows"])
+    assert row_actions == [
+        "tv",
+        "power",
+        "home",
+        "menu",
+        "info",
+        "back",
+        "stop",
+        "rewind",
+        "play_pause",
+        "fast_forward",
+        "circlepad",
+        "volume_down",
+        "volume_mute",
+        "volume_up",
+        "channel_down",
+        "channel_up",
+        "n1",
+        "n2",
+        "n3",
+        "n4",
+        "n5",
+        "n6",
+        "n7",
+        "n8",
+        "n9",
+        "n0",
+    ]
+    # The only composite element is the five-key circlepad.
+    assert len(row_actions) + 4 == 30
+    assert len(custom_action_names) == 26
+    assert set(custom_action_names) == set(row_actions)
+    assert {f"n{number}" for number in range(10)}.issubset(custom_action_names)
+    assert {"red", "green", "yellow", "blue"}.isdisjoint(row_actions)
+    custom_actions_by_name = {
+        action["name"]: action for action in remote_card["custom_actions"]
+    }
+    digit_slots = {**{f"n{number}": number + 20 for number in range(1, 10)}, "n0": 30}
+    for name, slot in digit_slots.items():
+        action = custom_actions_by_name[name]
+        assert action["tap_action"]["data"]["topic"] == (
+            f"{base_topic}/device/command/button_{slot}/send"
+        )
+        assert action["hold_action"]["data"]["topic"] == (
+            f"{base_topic}/device/command/button_{slot}/learn"
+        )
     assert "SHORT_ID" not in dashboard
     assert f"text.{object_prefix}_device_name" in dashboard
     assert f"button.{object_prefix}_device_learn_new" in dashboard
@@ -174,22 +250,24 @@ def main() -> int:
     assert "autofill_entity_id: false" in dashboard
     assert f"entity: select.{object_prefix}_device_type" in dashboard
     assert f"entity: sensor.{object_prefix}_active_slot_type" in dashboard
-    generic_view = dashboard.index("  - title: 通用设备")
     device_type_selector = f"entity: select.{object_prefix}_device_type"
     assert dashboard.count(device_type_selector) == 2
-    assert dashboard.index(device_type_selector) < generic_view
-    readonly_type_pos = dashboard.index(device_type_selector, generic_view)
+    remote_card_pos = dashboard.index("type: custom:universal-remote-card")
+    slot_overview_pos = dashboard.index("title: 槽位总览")
+    readonly_type_pos = dashboard.index(device_type_selector)
+    editable_type_pos = dashboard.index(device_type_selector, readonly_type_pos + 1)
+    assert remote_card_pos < readonly_type_pos < slot_overview_pos < editable_type_pos
     readonly_type_card = dashboard[readonly_type_pos:readonly_type_pos + 300]
     assert "show_state: true" in readonly_type_card
     assert readonly_type_card.count("action: none") == 2
     active_slot_row = f"entity: select.{object_prefix}_active_slot\n"
-    assert dashboard.count(active_slot_row) == 1
-    active_slot_row_pos = dashboard.index(active_slot_row)
+    assert dashboard.count(active_slot_row) == 2
+    active_slot_row_pos = dashboard.index(active_slot_row, slot_overview_pos)
     assert "tap_action:\n              action: none" in dashboard[
         active_slot_row_pos:active_slot_row_pos + 240
     ]
     assert dashboard.count("state: 空调") == 1
-    assert dashboard.count("state: 普通遥控器") == 3
+    assert dashboard.count("state: 普通遥控器") == 2
     assert "action: repeat" not in dashboard
     assert "double_tap_action:" not in dashboard
     assert dashboard.count("perform_action: select.select_option") == 20
@@ -201,7 +279,7 @@ def main() -> int:
     for command in commands:
         assert f"{base_topic}/device/command/{command}/send" in dashboard
         assert f"{base_topic}/device/command/{command}/learn" in dashboard
-    for index in range(1, 31):
+    for index in (1, 2, 3, 4, 5, 6, 9, 10, *range(13, 31)):
         assert f"text.{object_prefix}_device_button_{index}_name" in dashboard
 
     aircon_source = (repository / "src" / "app" / "aircon_ir_service.cpp").read_text(

@@ -183,11 +183,15 @@ details.
 
 A Chinese Home Assistant dashboard template is available at
 `home_assistant/ra4m2_ir_living_room_dashboard_zh.yaml`.
-Its generic-device view uses `custom:universal-remote-card`: tap a learned key
-to send it and hold a key to start learning it. In the slot grid, a tap switches
-the active slot and a hold starts A/C learning for that slot. Device type is
-selected in the slot section; the generic-device view only displays the active
-type.
+Its single remote view automatically switches the top control between the A/C
+card and `custom:universal-remote-card` according to the active slot type. The
+generic remote has exactly 30 controls without a colored-key section: tap a
+learned key to send it and hold a key to start learning it. It uses the card's
+built-in circle pad and standard volume, channel and numeric buttons, with a
+complete `0` through `9` keypad. Except for the circle pad, controls share a
+fixed three-column aligned grid. In the slot grid, a tap switches the active
+slot and a hold starts A/C learning for that slot. Device type is selected in
+the slot section; the top remote only displays the active type.
 
 ## Local OLED UI
 
@@ -218,7 +222,8 @@ Successful local A/C changes send IR, save the W25Q64 profile, and publish the
 same state/profile updates used by Home Assistant.
 Home Assistant discovery also creates the generic device type selector, up to
 30 dynamically named send buttons, and learned/learning status sensors. The
-Chinese dashboard template includes a dedicated generic-device view.
+Chinese dashboard template keeps A/C, generic-device, slot, and network controls
+in one view and switches the top remote automatically with the active slot type.
 The `diag` response includes local UI readiness, OLED SPI error counters, and
 button event counters for board bring-up.
 The Chinese OLED font is generated from `src/app/astra_ui_font.map`; update the
